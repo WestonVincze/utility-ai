@@ -8,7 +8,7 @@
  * Serve with: npx vite examples/interactive --open
  */
 
-import { Reasoner, IContext, IConsideration, IAppraisal, CurveFunction } from "../../src/main.ts";
+import { Reasoner, IConsideration, CurveFunction, ScoringFunction, curves, scoring } from "../../src/index.ts";
 
 // ─── World & Types ──────────────────────────────────────────────────────────
 
@@ -31,7 +31,7 @@ const WORLD: WorldObject[] = [
   { type: "curiosity", name: "Strange Flowers", position: { x: -10, y: -30 } },
 ];
 
-interface RpgContext extends IContext {
+interface RpgContext {
   hunger: number;
   thirst: number;
   energy: number;
@@ -59,44 +59,47 @@ function nearestOfType(
   return { distance: bestDist, name: best.name };
 }
 
-// ─── Curves ─────────────────────────────────────────────────────────────────
+// ─── Labels for the visualiser ──────────────────────────────────────────────
 
-const quadratic: CurveFunction = (s) => s * s;
-const logistic: CurveFunction = (s) => 1 / (1 + Math.exp(-12 * (s - 0.5)));
+const quadratic = curves.quadratic;
+const logistic = curves.logistic(12);
 
 const CURVE_LABELS = new Map<CurveFunction, string>([
   [quadratic, "²"],
   [logistic, "S"],
 ]);
 
+const SCORING_LABELS = new Map<ScoringFunction, string>([
+  [scoring.average, "average"],
+  [scoring.product, "multiply"],
+]);
+
 // ─── Consideration Factories ────────────────────────────────────────────────
 
-function needUrgency(label: string, getValue: (ctx: RpgContext) => number): IConsideration<RpgContext> & { _label: string } {
-  return { _label: label, evaluate: (ctx) => getValue(ctx) / 100, curveFunction: quadratic, weight: 1 };
+function needUrgency(name: string, getValue: (ctx: RpgContext) => number): IConsideration<RpgContext> {
+  return { name, evaluate: (ctx) => getValue(ctx) / 100, curveFunction: quadratic };
 }
 
-function proximity(label: string, type: WorldObject["type"], maxDist = 60): IConsideration<RpgContext> & { _label: string } {
+function proximity(name: string, type: WorldObject["type"], maxDist = 60): IConsideration<RpgContext> {
   return {
-    _label: label,
+    name,
     evaluate: (ctx) => {
       const target = nearestOfType(ctx.position, ctx.worldObjects, type);
       return target ? Math.max(0, 1 - target.distance / maxDist) : 0;
     },
     curveFunction: logistic,
-    weight: 1,
   };
 }
 
-const noise: IConsideration<RpgContext> & { _label: string } = {
-  _label: "random",
+const noise: IConsideration<RpgContext> = {
+  name: "random",
   evaluate: () => Math.random() * 0.15,
-  weight: 1,
 };
 
 // ─── Build Reasoner ─────────────────────────────────────────────────────────
 
 function createReasoner(): Reasoner<RpgContext> {
-  const r = new Reasoner<RpgContext>([]);
+  const r = new Reasoner<RpgContext>();
 
   r.addAppraisal({
     id: "eat", action: { type: "Eat", parameters: { animation: "eat" } },
@@ -104,7 +107,7 @@ function createReasoner(): Reasoner<RpgContext> {
       { consideration: needUrgency("hunger", (ctx) => ctx.hunger), weight: 3 },
       { consideration: proximity("food dist", "food", 60) },
     ],
-    scoringFunction: (s) => s[0] * s[1], weight: 1,
+    scoringFunction: scoring.product,
   });
 
   r.addAppraisal({
@@ -113,7 +116,7 @@ function createReasoner(): Reasoner<RpgContext> {
       { consideration: needUrgency("thirst", (ctx) => ctx.thirst), weight: 3 },
       { consideration: proximity("water dist", "water", 50) },
     ],
-    scoringFunction: (s) => s[0] * s[1], weight: 1,
+    scoringFunction: scoring.product,
   });
 
   r.addAppraisal({
@@ -122,7 +125,7 @@ function createReasoner(): Reasoner<RpgContext> {
       { consideration: needUrgency("fatigue", (ctx) => 100 - ctx.energy), weight: 3 },
       { consideration: proximity("bed dist", "rest", 40) },
     ],
-    scoringFunction: (s) => s[0] * s[1], weight: 1,
+    scoringFunction: scoring.product,
   });
 
   r.addAppraisal({
@@ -131,55 +134,24 @@ function createReasoner(): Reasoner<RpgContext> {
       { consideration: proximity("curiosity dist", "curiosity", 80), weight: 2 },
       { consideration: noise },
     ],
-    scoringFunction: (s) => (s[0] + s[1]) / 2, weight: 0.8,
+    scoringFunction: scoring.average, weight: 0.8,
   });
 
   r.addAppraisal({
     id: "idle", action: { type: "Idle", parameters: { animation: "stand" } },
     considerations: [{ consideration: noise }],
-    scoringFunction: (s) => s[0], weight: 0.3,
+    weight: 0.3,
   });
 
   return r;
 }
 
-// ─── Detail extraction ──────────────────────────────────────────────────────
-
-interface ConsiderationDetail {
-  raw: number;
-  curved: number;
-  weighted: number;
-  curveLabel: string;
-  weight: number;
-  label: string;
+function curveLabelOf(curve?: CurveFunction): string {
+  return curve ? CURVE_LABELS.get(curve) ?? "ƒ" : "";
 }
 
-function evaluateConsideration(
-  ctx: RpgContext,
-  entry: { consideration: IConsideration<RpgContext, any>; params?: any; weight?: number },
-): ConsiderationDetail {
-  const { consideration, params, weight: entryWeight } = entry;
-  const raw = consideration.evaluate(ctx, params);
-  const curved = consideration.curveFunction ? consideration.curveFunction(raw) : raw;
-  const effectiveWeight = entryWeight ?? consideration.weight ?? 1;
-  return {
-    raw,
-    curved,
-    weighted: curved * effectiveWeight,
-    curveLabel: consideration.curveFunction ? CURVE_LABELS.get(consideration.curveFunction) ?? "ƒ" : "",
-    weight: effectiveWeight,
-    label: (consideration as any)._label ?? "",
-  };
-}
-
-// ─── Scoring strategy labels ────────────────────────────────────────────────
-
-function scoringLabel(fn?: (s: number[]) => number): string {
-  if (!fn) return "average";
-  const src = fn.toString();
-  if (src.includes("*")) return "multiply";
-  if (src.includes("+")) return "average";
-  return "custom";
+function scoringLabel(fn?: ScoringFunction): string {
+  return fn ? SCORING_LABELS.get(fn) ?? "custom" : "average";
 }
 
 // ─── Context info (nearest distances) ────────────────────────────────────────
@@ -189,7 +161,7 @@ const TYPE_LABELS: Record<string, string> = {
 };
 
 function updateContextInfo(ctx: RpgContext): void {
-  for (const [type, label] of Object.entries(TYPE_LABELS)) {
+  for (const type of Object.keys(TYPE_LABELS)) {
     const el = document.getElementById(`nearest-${type}`)!;
     const target = nearestOfType(ctx.position, ctx.worldObjects, type as WorldObject["type"]);
     el.textContent = target ? `${target.name} (${target.distance.toFixed(0)}m)` : "none";
@@ -206,34 +178,18 @@ function render(ctx: RpgContext, reasoner: Reasoner<RpgContext>): void {
   // ── Refresh context info ──
   updateContextInfo(ctx);
 
-  // ── Build evaluation results ──
-  const appraisals = (reasoner as any).appraisals as any[];
-  const entries: { appraisal: any; total: number; details: ConsiderationDetail[]; combined: number }[] = [];
-
-  let bestTotal = -Infinity;
-
-  for (const appraisal of appraisals) {
-    const details = appraisal.considerations.map((c: any) => evaluateConsideration(ctx, c));
-    const scores = details.map((d: ConsiderationDetail) => d.weighted);
-    const scoringFn = appraisal.scoringFunction ?? reasoner["defaultScoringFunction"];
-    const combined = scoringFn(scores);
-    const weight = appraisal.weight ?? reasoner["defaultWeight"];
-    const total = combined * weight;
-    if (total > bestTotal) bestTotal = total;
-    entries.push({ appraisal, total, details, combined });
-  }
-
-  entries.sort((a, b) => b.total - a.total);
+  // ── Score every appraisal with the library's own breakdown ──
+  const entries = reasoner.evaluate(ctx).sort((a, b) => b.score - a.score);
   const winner = entries[0];
-  bestTotal = Math.max(bestTotal, 0.001);
+  const bestTotal = Math.max(winner?.score ?? 0, 0.001);
 
   // ── Winner banner ──
   const banner = document.getElementById("winner-banner")!;
   const winnerLabel = document.getElementById("winner-label")!;
-  if (winner && winner.total > 0) {
-    const emoji = EMOJI[winner.appraisal.action.type] ?? "❓";
+  if (winner && winner.score > 0) {
+    const emoji = EMOJI[winner.action.type] ?? "❓";
     banner.className = "has-winner";
-    winnerLabel.innerHTML = `${emoji} ${winner.appraisal.action.type} <span class="score">${winner.total.toFixed(3)}</span>`;
+    winnerLabel.innerHTML = `${emoji} ${winner.action.type} <span class="score">${winner.score.toFixed(3)}</span>`;
   } else {
     banner.className = "";
     winnerLabel.textContent = "No action selected (all scores are 0)";
@@ -243,10 +199,11 @@ function render(ctx: RpgContext, reasoner: Reasoner<RpgContext>): void {
   const list = document.getElementById("scores-list")!;
   list.innerHTML = "";
 
-  for (const { appraisal, total, details, combined } of entries) {
-    const emoji = EMOJI[appraisal.action.type] ?? "❓";
+  for (const { id, action, score: total, considerations, combined, weight } of entries) {
+    const appraisal = reasoner.getAppraisals().find((a) => a.id === id)!;
+    const emoji = EMOJI[action.type] ?? "❓";
     const pct = bestTotal > 0 ? (total / bestTotal) * 100 : 0;
-    const isWinner = total === bestTotal && total > 0;
+    const isWinner = entries[0].id === id && total > 0;
     const container = document.createElement("div");
     container.className = `appraisal-card${isWinner ? " winner" : ""}`;
 
@@ -254,29 +211,30 @@ function render(ctx: RpgContext, reasoner: Reasoner<RpgContext>): void {
     container.innerHTML = `
       <div class="appraisal-row">
         <span class="appraisal-icon">${emoji}</span>
-        <span class="appraisal-name">${appraisal.action.type}</span>
+        <span class="appraisal-name">${action.type}</span>
         <div class="score-bar-track">
           <div class="score-bar-fill" style="width:${Math.min(pct, 100)}%"></div>
         </div>
         <span class="appraisal-score">${total.toFixed(3)}${isWinner ? " ★" : ""}</span>
       </div>
       <div class="appraisal-detail">
-        <div class="scoring-fn">scoring: ${scoringLabel(appraisal.scoringFunction)} | weight: ${appraisal.weight ?? 1}</div>
+        <div class="scoring-fn">scoring: ${scoringLabel(appraisal.scoringFunction)} | weight: ${weight}</div>
       </div>
     `;
 
     // Consideration breakdown
-    for (const d of details) {
-      const parts = [`<span class="c-label">${d.label}</span>`];
+    for (const [i, d] of considerations.entries()) {
+      const curveLabel = curveLabelOf(appraisal.considerations[i].consideration.curveFunction);
+      const parts = [`<span class="c-label">${d.name ?? ""}</span>`];
       parts.push(`<span class="c-raw">${d.raw.toFixed(3)}</span>`);
-      if (d.curveLabel) {
+      if (curveLabel) {
         parts.push(`<span class="c-arrow">→</span>`);
-        parts.push(`<span class="c-curve-label">${d.curveLabel}</span>`);
+        parts.push(`<span class="c-curve-label">${curveLabel}</span>`);
         parts.push(`<span class="c-curved">${d.curved.toFixed(3)}</span>`);
       }
       parts.push(`<span class="c-arrow">→</span>`);
       parts.push(`<span class="c-weight">×${d.weight.toFixed(1)}</span>`);
-      parts.push(`<span class="c-weighted">${d.weighted.toFixed(3)}</span>`);
+      parts.push(`<span class="c-weighted">${d.score.toFixed(3)}</span>`);
 
       const row = document.createElement("div");
       row.className = "consideration-row";
@@ -289,7 +247,7 @@ function render(ctx: RpgContext, reasoner: Reasoner<RpgContext>): void {
     finalRow.className = "final-row";
     finalRow.innerHTML = `
       <span>combined: <strong>${combined.toFixed(3)}</strong></span>
-      <span>× weight ${(appraisal.weight ?? 1).toFixed(2)}</span>
+      <span>× weight ${weight.toFixed(2)}</span>
       <span>= <strong>${total.toFixed(3)}</strong></span>
     `;
     container.querySelector(".appraisal-detail")!.appendChild(finalRow);
@@ -316,7 +274,6 @@ function readContext(): RpgContext {
 }
 
 function decide(): void {
-  reasoner.unlockDecision();
   const ctx = readContext();
   render(ctx, reasoner);
 }

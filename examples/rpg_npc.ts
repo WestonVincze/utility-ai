@@ -11,11 +11,12 @@
  *   - Average scoring for exploration/curiosity actions
  *   - Weights to prioritise urgency over convenience
  *   - Dynamic appraisal injection for one-time events
+ *   - Built-in curves (curves.*) and scoring functions (scoring.*)
  *
  * Run with: npx tsx examples/rpg_npc.ts
  */
 
-import { Reasoner, IContext, IConsideration, IAppraisal, CurveFunction } from "../src/main.ts";
+import { Reasoner, IConsideration, IAppraisal, Action, curves, scoring } from "../src/index.ts";
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
@@ -46,7 +47,7 @@ const WORLD: WorldObject[] = [
 
 // ─── NPC Context ────────────────────────────────────────────────────────────
 
-interface RpgContext extends IContext {
+interface RpgContext {
   hunger: number;        // 0–100 (100 = starving)
   thirst: number;        // 0–100 (100 = dehydrated)
   energy: number;        // 0–100 (100 = fully rested)
@@ -78,14 +79,6 @@ function nearestOfType(
   return { distance: bestDist, name: best.name, position: best.position };
 }
 
-// ─── Curves ─────────────────────────────────────────────────────────────────
-
-/** Quadratic — scores grow slowly at first, then shoot up (urgency). */
-const quadratic: CurveFunction = (s) => s * s;
-
-/** Logistic S-curve — sharp transition near the midpoint. */
-const logistic: CurveFunction = (s) => 1 / (1 + Math.exp(-12 * (s - 0.5)));
-
 // ─── Consideration Factories ────────────────────────────────────────────────
 
 /**
@@ -93,8 +86,8 @@ const logistic: CurveFunction = (s) => 1 / (1 + Math.exp(-12 * (s - 0.5)));
  * stay low while critical needs dominate — the NPC won't bother eating
  * until hunger actually hurts.
  */
-function needUrgency(getValue: (ctx: RpgContext) => number): IConsideration<RpgContext> {
-  return { evaluate: (ctx) => getValue(ctx) / 100, curveFunction: quadratic, weight: 1 };
+function needUrgency(name: string, getValue: (ctx: RpgContext) => number): IConsideration<RpgContext> {
+  return { name, evaluate: (ctx) => getValue(ctx) / 100, curveFunction: curves.quadratic };
 }
 
 /**
@@ -103,25 +96,25 @@ function needUrgency(getValue: (ctx: RpgContext) => number): IConsideration<RpgC
  */
 function proximity(type: WorldObject["type"], maxDist = 60): IConsideration<RpgContext> {
   return {
+    name: `${type} proximity`,
     evaluate: (ctx) => {
       const target = nearestOfType(ctx.position, ctx.worldObjects, type);
       return target ? Math.max(0, 1 - target.distance / maxDist) : 0;
     },
-    curveFunction: logistic,
-    weight: 1,
+    curveFunction: curves.logistic(12),
   };
 }
 
 /** Small random noise to break ties and add variety. */
 const noise: IConsideration<RpgContext> = {
+  name: "noise",
   evaluate: () => Math.random() * 0.15,
-  weight: 1,
 };
 
 // ─── Build Appraisals ───────────────────────────────────────────────────────
 
 function createRpgReasoner(): Reasoner<RpgContext> {
-  const reasoner = new Reasoner<RpgContext>([]);
+  const reasoner = new Reasoner<RpgContext>();
 
   // ── Eat ──────────────────────────────────────────────────────────
   // Score = hungerUrgency × foodProximity
@@ -131,10 +124,10 @@ function createRpgReasoner(): Reasoner<RpgContext> {
     id: "eat",
     action: { type: "Eat", parameters: { animation: "eat" } },
     considerations: [
-      { consideration: needUrgency((ctx) => ctx.hunger), weight: 3 },
+      { consideration: needUrgency("hunger", (ctx) => ctx.hunger), weight: 3 },
       { consideration: proximity("food", 60) },
     ],
-    scoringFunction: (s) => s[0] * s[1],
+    scoringFunction: scoring.product,
     weight: 1,
   });
 
@@ -143,10 +136,10 @@ function createRpgReasoner(): Reasoner<RpgContext> {
     id: "drink",
     action: { type: "Drink", parameters: { animation: "drink" } },
     considerations: [
-      { consideration: needUrgency((ctx) => ctx.thirst), weight: 3 },
+      { consideration: needUrgency("thirst", (ctx) => ctx.thirst), weight: 3 },
       { consideration: proximity("water", 50) },
     ],
-    scoringFunction: (s) => s[0] * s[1],
+    scoringFunction: scoring.product,
     weight: 1,
   });
 
@@ -156,10 +149,10 @@ function createRpgReasoner(): Reasoner<RpgContext> {
     id: "rest",
     action: { type: "Rest", parameters: { animation: "sleep" } },
     considerations: [
-      { consideration: needUrgency((ctx) => 100 - ctx.energy), weight: 3 },
+      { consideration: needUrgency("fatigue", (ctx) => 100 - ctx.energy), weight: 3 },
       { consideration: proximity("rest", 40) },
     ],
-    scoringFunction: (s) => s[0] * s[1],
+    scoringFunction: scoring.product,
     weight: 1,
   });
 
@@ -173,7 +166,7 @@ function createRpgReasoner(): Reasoner<RpgContext> {
       { consideration: proximity("curiosity", 80), weight: 2 },
       { consideration: noise },
     ],
-    scoringFunction: (s) => (s[0] + s[1]) / 2,
+    scoringFunction: scoring.average,
     weight: 0.8,
   });
 
@@ -183,7 +176,6 @@ function createRpgReasoner(): Reasoner<RpgContext> {
     id: "idle",
     action: { type: "Idle", parameters: { animation: "stand" } },
     considerations: [{ consideration: noise }],
-    scoringFunction: (s) => s[0],
     weight: 0.3,
   });
 
@@ -192,7 +184,7 @@ function createRpgReasoner(): Reasoner<RpgContext> {
 
 // ─── Simulation ─────────────────────────────────────────────────────────────
 
-function simulateAction(ctx: RpgContext, action: { type: string; parameters?: Record<string, any> } | null): void {
+function simulateAction(ctx: RpgContext, action: Action | null): void {
   if (!action) return;
 
   switch (action.type) {
@@ -249,7 +241,7 @@ function simulateAction(ctx: RpgContext, action: { type: string; parameters?: Re
 function reportTick(
   tick: number,
   ctx: RpgContext,
-  action: { type: string; parameters?: Record<string, any> } | null
+  action: Action | null
 ): void {
   const pos = `(${ctx.position.x.toFixed(0)}, ${ctx.position.y.toFixed(0)})`;
   const needs =
@@ -277,11 +269,6 @@ console.log("\n" + header);
 console.log("─".repeat(header.length));
 
 for (let tick = 0; tick < TICKS; tick++) {
-  // The Reasoner auto-locks for 0.3s when the same action repeats.
-  // In a real game this prevents oscillation. In a sync simulation
-  // we unlock each tick so it re-evaluates fresh.
-  reasoner.unlockDecision();
-
   const action = reasoner.getBestAction(npc);
   reportTick(tick, npc, action);
   simulateAction(npc, action);
@@ -293,12 +280,10 @@ console.log("A bear appears! A one-time 'Flee' appraisal is passed to getBestAct
 const panic: IAppraisal<RpgContext> = {
   id: "panic",
   action: { type: "Flee", parameters: { animation: "run" } },
-  considerations: [{ consideration: { evaluate: () => 1 } }],
-  scoringFunction: (s) => s[0],
+  considerations: [], // no considerations: scores a constant 1 × weight
   weight: 5,
 };
 
-reasoner.unlockDecision();
 const panicAction = reasoner.getBestAction(npc, [panic]);
 reportTick(0, npc, panicAction);
 console.log("→ Weight 5 overrides all other appraisals — NPC flees regardless of needs.");

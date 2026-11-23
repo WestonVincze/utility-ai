@@ -1,40 +1,7 @@
 {
   "name": "utilitai",
   "version": "0.0.4",
-  "type": "module",
-  "scripts": {
-    "dev": "vite",
-    "build": "tsc",
-    "preview": "vite preview",
-    "test": "npx vitest",
-    "example:rpg": "npx tsx examples/rpg_npc.ts",
-    "example:interactive": "npx vite examples/interactive --open"
-  },
-  "devDependencies": {
-    "eslint": "^9.9.1",
-    "prettier": "^3.3.3",
-    "prettier-eslint": "^16.3.0",
-    "typescript": "^5.2.2",
-    "vite": "^5.3.4",
-    "vitest": "^3.1.4"
-  },
-  "description": "Utility AI library built with TypeScript",
-  "main": "src/main.ts",
-  "directories": {
-    "doc": "docs"
-  },
-  "dependencies": {
-    "esbuild": "^0.21.5",
-    "nanoid": "^3.3.7",
-    "picocolors": "^1.0.1",
-    "postcss": "^8.4.41",
-    "rollup": "^4.20.0",
-    "source-map-js": "^1.2.0"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/WestonVincze/utility-ai.git"
-  },
+  "description": "Typed utility AI decision making for games and agents",
   "keywords": [
     "utility",
     "ai",
@@ -48,8 +15,50 @@
   ],
   "author": "Weston Vincze",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/WestonVincze/utility-ai.git"
+  },
   "bugs": {
     "url": "https://github.com/WestonVincze/utility-ai/issues"
   },
-  "homepage": "https://github.com/WestonVincze/utility-ai#readme"
+  "homepage": "https://github.com/WestonVincze/utility-ai#readme",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test.ts"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest",
+    "prepublishOnly": "npm run typecheck && vitest run && npm run build",
+    "example:rpg": "tsx examples/rpg_npc.ts",
+    "example:interactive": "vite examples/interactive --open"
+  },
+  "devDependencies": {
+    "eslint": "^9.9.1",
+    "prettier": "^3.3.3",
+    "prettier-eslint": "^16.3.0",
+    "tsx": "^4.23.15",
+    "typescript": "^5.2.2",
+    "vite": "^5.3.4",
+    "vitest": "^3.1.4"
+  },
+  "directories": {
+    "doc": "docs"
+  }
 }
