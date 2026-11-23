@@ -1,0 +1,373 @@
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #0f1117;
+  color: #e1e4e8;
+  min-height: 100vh;
+  display: flex;
+  justify-content: center;
+  padding: 2rem 1rem;
+}
+
+#app {
+  max-width: 960px;
+  width: 100%;
+}
+
+header {
+  margin-bottom: 1.5rem;
+}
+
+header h1 {
+  font-size: 1.5rem;
+  font-weight: 700;
+  margin-bottom: 0.25rem;
+  color: #f0f6fc;
+}
+
+header p {
+  color: #8b949e;
+  font-size: 0.875rem;
+}
+
+.columns {
+  display: flex;
+  gap: 1.25rem;
+  align-items: flex-start;
+}
+
+.panel {
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 8px;
+  padding: 1.25rem;
+}
+
+.panel h2 {
+  font-size: 0.875rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8b949e;
+  margin-bottom: 1rem;
+}
+
+/* ── Context Panel ──────────────────────── */
+
+#context-panel {
+  flex: 0 0 280px;
+}
+
+.slider-group {
+  margin-bottom: 0.85rem;
+}
+
+.slider-group label {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  margin-bottom: 0.2rem;
+  color: #c9d1d9;
+}
+
+.slider-group .value {
+  float: right;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #f0883e;
+  min-width: 2.2em;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.slider-group input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 6px;
+  border-radius: 3px;
+  background: #21262d;
+  outline: none;
+  cursor: pointer;
+}
+
+.slider-group input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #58a6ff;
+  border: 2px solid #0f1117;
+  cursor: pointer;
+}
+
+.slider-group input[type="range"]::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #58a6ff;
+  border: 2px solid #0f1117;
+  cursor: pointer;
+}
+
+/* ── Context info (nearest distances) ───── */
+
+.context-info {
+  margin: 0.75rem 0;
+  padding: 0.5rem 0;
+  border-top: 1px solid #21262d;
+  border-bottom: 1px solid #21262d;
+}
+
+.info-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.75rem;
+  padding: 0.15rem 0;
+}
+
+.info-label {
+  color: #8b949e;
+}
+
+.info-row span:last-child {
+  color: #c9d1d9;
+  font-family: "SF Mono", "Fira Code", monospace;
+}
+
+/* ── Button row ─────────────────────────── */
+
+.button-row {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-top: 0.75rem;
+}
+
+#decide-btn {
+  flex: 1;
+  padding: 0.65rem;
+  background: #238636;
+  color: #fff;
+  border: none;
+  border-radius: 6px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+#decide-btn:hover { background: #2ea043; }
+#decide-btn:active { transform: scale(0.98); }
+
+.live-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8125rem;
+  color: #8b949e;
+  cursor: pointer;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.live-toggle input[type="checkbox"] {
+  accent-color: #58a6ff;
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+}
+
+/* ── World table ─────────────────────────── */
+
+.world-table {
+  margin-top: 1rem;
+  font-size: 0.75rem;
+}
+
+.world-table summary {
+  cursor: pointer;
+  color: #8b949e;
+  font-weight: 600;
+}
+
+.world-table table {
+  width: 100%;
+  margin-top: 0.5rem;
+  border-collapse: collapse;
+}
+
+.world-table th, .world-table td {
+  text-align: left;
+  padding: 0.2rem 0.4rem;
+  border-bottom: 1px solid #21262d;
+}
+
+.world-table th {
+  color: #58a6ff;
+  font-weight: 600;
+}
+
+/* ── Results Panel ──────────────────────── */
+
+#results-panel {
+  flex: 1;
+  min-width: 0;
+}
+
+#winner-banner {
+  background: #21262d;
+  border-radius: 6px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 1rem;
+  font-size: 1rem;
+  text-align: center;
+  min-height: 3em;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+#winner-banner.has-winner {
+  background: #1a3a2a;
+  border: 1px solid #238636;
+}
+
+#winner-label {
+  font-weight: 600;
+}
+
+#winner-label .score {
+  color: #58a6ff;
+  font-family: "SF Mono", "Fira Code", monospace;
+}
+
+#winner-banner.has-winner #winner-label .score {
+  color: #3fb950;
+}
+
+/* ── Appraisal Cards ─────────────────────── */
+
+.appraisal-card {
+  background: #0d1117;
+  border: 1px solid #21262d;
+  border-radius: 6px;
+  margin-bottom: 0.5rem;
+  overflow: hidden;
+}
+
+.appraisal-card.winner {
+  border-color: #238636;
+  box-shadow: 0 0 0 1px #238636;
+}
+
+.appraisal-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
+.appraisal-icon {
+  font-size: 1.1rem;
+  flex-shrink: 0;
+}
+
+.appraisal-name {
+  font-weight: 600;
+  font-size: 0.8125rem;
+  min-width: 5em;
+}
+
+.score-bar-track {
+  flex: 1;
+  height: 8px;
+  background: #21262d;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.score-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, #58a6ff, #1f6feb);
+  border-radius: 4px;
+  transition: width 0.2s;
+}
+
+.appraisal-card.winner .score-bar-fill {
+  background: linear-gradient(90deg, #3fb950, #238636);
+}
+
+.appraisal-score {
+  font-family: "SF Mono", "Fira Code", monospace;
+  font-size: 0.8125rem;
+  min-width: 5em;
+  text-align: right;
+  color: #8b949e;
+}
+
+.appraisal-card.winner .appraisal-score {
+  color: #3fb950;
+}
+
+/* ── Detail rows ──────────────────────────── */
+
+.appraisal-detail {
+  padding: 0.25rem 0.75rem 0.5rem;
+  border-top: 1px solid #21262d;
+  font-size: 0.75rem;
+}
+
+.scoring-fn {
+  color: #8b949e;
+  margin-bottom: 0.3rem;
+  font-style: italic;
+}
+
+.consideration-row {
+  display: flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0;
+  color: #c9d1d9;
+}
+
+.c-label {
+  color: #8b949e;
+  min-width: 5.5em;
+}
+
+.c-raw, .c-curved, .c-weighted {
+  font-family: "SF Mono", "Fira Code", monospace;
+}
+
+.c-raw { color: #8b949e; }
+.c-curved { color: #d2a8ff; }
+.c-weighted { color: #7ee787; }
+
+.c-arrow {
+  color: #484f58;
+}
+
+.c-curve-label {
+  font-weight: 700;
+  color: #d2a8ff;
+  font-size: 0.7rem;
+}
+
+.c-weight {
+  color: #8b949e;
+}
+
+.final-row {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.3rem 0 0;
+  margin-top: 0.15rem;
+  border-top: 1px dashed #21262d;
+  color: #c9d1d9;
+}
+
+.final-row strong {
+  color: #58a6ff;
+}

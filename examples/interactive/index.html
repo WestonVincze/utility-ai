@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Utility AI — Interactive Visualizer</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🧠</text></svg>" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header>
+        <h1>Utility AI Decision Visualizer</h1>
+        <p>Drag sliders to set the NPC's state. Click <strong>Decide Action</strong> or enable <strong>Live</strong> to see scores update automatically.</p>
+      </header>
+
+      <div class="columns">
+        <section class="panel" id="context-panel">
+          <h2>Context</h2>
+
+          <div class="slider-group">
+            <label for="hunger">Hunger</label>
+            <input type="range" id="hunger" min="0" max="100" value="30" />
+            <span class="value" id="hunger-value">30</span>
+          </div>
+          <div class="slider-group">
+            <label for="thirst">Thirst</label>
+            <input type="range" id="thirst" min="0" max="100" value="20" />
+            <span class="value" id="thirst-value">20</span>
+          </div>
+          <div class="slider-group">
+            <label for="energy">Energy</label>
+            <input type="range" id="energy" min="0" max="100" value="85" />
+            <span class="value" id="energy-value">85</span>
+          </div>
+          <div class="slider-group">
+            <label for="pos-x">Position X</label>
+            <input type="range" id="pos-x" min="-40" max="60" value="0" />
+            <span class="value" id="pos-x-value">0</span>
+          </div>
+          <div class="slider-group">
+            <label for="pos-y">Position Y</label>
+            <input type="range" id="pos-y" min="-40" max="50" value="0" />
+            <span class="value" id="pos-y-value">0</span>
+          </div>
+
+          <div class="context-info" id="context-info">
+            <div class="info-row"><span class="info-label">Nearest food:</span><span id="nearest-food">—</span></div>
+            <div class="info-row"><span class="info-label">Nearest water:</span><span id="nearest-water">—</span></div>
+            <div class="info-row"><span class="info-label">Nearest bed:</span><span id="nearest-bed">—</span></div>
+            <div class="info-row"><span class="info-label">Nearest curiosity:</span><span id="nearest-curiosity">—</span></div>
+          </div>
+
+          <div class="button-row">
+            <button id="decide-btn">Decide Action</button>
+            <label class="live-toggle">
+              <input type="checkbox" id="live-toggle" />
+              <span>Live</span>
+            </label>
+          </div>
+        </section>
+
+        <section class="panel" id="results-panel">
+          <h2>Decision</h2>
+          <div id="winner-banner">
+            <span id="winner-label">Move a slider and click "Decide Action"</span>
+          </div>
+          <div id="scores-list"></div>
+        </section>
+      </div>
+
+      <details id="world-objects-details" class="world-table">
+        <summary>World Objects</summary>
+        <table>
+          <thead><tr><th>Name</th><th>Type</th><th>X</th><th>Y</th></tr></thead>
+          <tbody id="world-objects-table"></tbody>
+        </table>
+      </details>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

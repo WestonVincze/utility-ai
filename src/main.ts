@@ -1,6 +1,6 @@
 import { getRandomAction } from "./utils";
 
-export type Action = { type: string; params?: Record<string, any> };
+export type Action = { type: string; parameters?: Record<string, any> };
 
 export type IContext = Record<string, any>;
 
@@ -19,7 +19,8 @@ export interface IAppraisal<TContext> {
   action: Action;
   considerations: {
     consideration: IConsideration<TContext, any>,
-    params?: any
+    params?: any,
+    weight?: number
   }[],
   weight?: number;
   scoringFunction?: ScoringFunction;
@@ -36,17 +37,47 @@ export class Reasoner<TContext extends IContext> {
   private defaultScoringFunction: ScoringFunction;
   private defaultWeight: number;
 
+  private logEnabled = false;
+  private onEndHooks: Array<(action: { type: string; parameters?: Record<string, any> }) => void> = []; // Hooks to execute after evaluation
+
+  /**
+   * Enable or disable logging
+   */
+  enableLogging(enable: boolean): void {
+    this.logEnabled = enable;
+  }
+
+  private log(...args: any[]) {
+    if (this.logEnabled) {
+      console.log("[Reasoner]", ...args);
+    }
+  }
+
+  /**
+   * Add a hook to be executed after evaluation
+   */
+  addOnEndHook(hook: (action: { type: string; parameters?: Record<string, any> }) => void): void {
+    this.onEndHooks.push(hook);
+  }
+
+  /**
+   * Remove all hooks
+   */
+  clearOnEndHooks(): void {
+    this.onEndHooks = [];
+  }
+
   /**
    * @param appraisals initial appraisals - usually static and will always be checked
    * @param defaultScoringFunction the default scoring function that will be used if none is provided
    */
-  constructor(appraisals?: IAppraisal<TContext>[], defaultScoringFunction?: ScoringFunction) {
+  constructor(appraisals?: IAppraisal<TContext>[], options?: { defaultScoringFunction?: ScoringFunction; defaultWeight?: number }) {
     if (appraisals) this.appraisals = appraisals;
 
-    this.defaultScoringFunction = defaultScoringFunction ?? ((scores: number[]) =>
+    this.defaultScoringFunction = options?.defaultScoringFunction ?? ((scores: number[]) =>
       scores.reduce((prev, curr) => prev += curr, 0) / scores.length);
 
-    this.defaultWeight = 1;
+    this.defaultWeight = options?.defaultWeight ?? 1;
   }
 
   /**
@@ -61,7 +92,7 @@ export class Reasoner<TContext extends IContext> {
    */
   removeAppraisalById(id: string) {
     this.appraisals = this.appraisals.filter(
-      consideration => consideration.id === id
+      appraisal => appraisal.id !== id
     );
   }
 
@@ -69,15 +100,23 @@ export class Reasoner<TContext extends IContext> {
    * Remove all considerations of a specific action type
    */
   removeAppraisalsByActionType(actionType: string) {
-    this.appraisals = this.appraisals.filter(consideration => consideration.action.type !== actionType);
+    this.appraisals = this.appraisals.filter(appraisal => appraisal.action.type !== actionType);
   }
 
   /**
-   * Lock decisions for a specified duration (in seconds)
+   * Lock decisions for a specified duration (in seconds).
+   * While locked, getBestAction returns the last action without re-evaluating.
    */
-  private lockDecision(duration: number) {
+  lockDecision(duration: number) {
     this.decisionLock.isLocked = true;
     this.decisionLock.unlockTime = Date.now() + duration * 1000;
+  }
+
+  /**
+   * Unlock decisions immediately, allowing re-evaluation on the next getBestAction call.
+   */
+  unlockDecision() {
+    this.decisionLock.isLocked = false;
   }
 
   /**
@@ -113,6 +152,7 @@ export class Reasoner<TContext extends IContext> {
 
     for (const appraisal of allAppraisals) {
       const score = this.evaluateAppraisal(appraisal, context);
+      this.log(`  "${appraisal.id}" (${appraisal.action.type}): ${score}`);
 
       if (score === bestScore && bestAction) {
         tiedActions.push(appraisal.action);
@@ -124,20 +164,23 @@ export class Reasoner<TContext extends IContext> {
     }
 
     if (tiedActions.length > 1) {
+      this.log(`Tie between ${tiedActions.length} actions, picking randomly`);
       bestAction = getRandomAction(tiedActions);
     }
 
-    // TODO: this only locks when an action is chosen twice in a row
     if (bestAction && bestAction === this.lastAction) {
+      this.log(`Locking decision on "${bestAction.type}" for 0.3s`);
       this.lockDecision(0.3);
       return bestAction;
     }
 
     if (bestAction) {
       this.lastAction = bestAction;
+      this.log(`Selected: "${bestAction.type}" (score: ${bestScore})`);
       return bestAction;
     }
 
+    this.log("No action selected");
     return null;
   }
 
@@ -145,14 +188,24 @@ export class Reasoner<TContext extends IContext> {
     appraisal: IAppraisal<TContext>,
     context: TContext
   ): number {
-    const scores = appraisal.considerations.map(({ consideration, params }) =>
-      consideration.evaluate(context, params) * (consideration.weight ?? 1)
-    );
+    const scores = appraisal.considerations.map(({ consideration, params, weight: entryWeight }) => {
+      let score = consideration.evaluate(context, params);
+      this.log(`    consideration raw: ${score}`);
+      if (consideration.curveFunction) {
+        score = consideration.curveFunction(score);
+        this.log(`    after curve: ${score}`);
+      }
+      const effectiveWeight = entryWeight ?? consideration.weight ?? 1;
+      const weighted = score * effectiveWeight;
+      this.log(`    weighted: ${weighted}`);
+      return weighted;
+    });
 
     const scoringFunction = appraisal.scoringFunction ?? this.defaultScoringFunction;
     const weight = appraisal.weight ?? this.defaultWeight;
 
     const totalScore = scoringFunction(scores);
+    this.log(`    combined: ${totalScore} × weight ${weight} = ${totalScore * weight}`);
     return totalScore * weight;
   }
 }

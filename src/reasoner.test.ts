@@ -10,45 +10,47 @@ interface ExampleContext extends IContext {
   distanceToBed?: number;
 }
 
-// Mock considerations
-const hungerConsideration: IConsideration<ExampleContext> = {
-  evaluate: (context) => context.hunger / 100, // Normalize hunger (0 to 1)
-  curveFunction: (score) => score * score, // Quadratic curve
-};
+function createHungerConsideration(): IConsideration<ExampleContext> {
+  return {
+    evaluate: (context) => context.hunger / 100,
+    curveFunction: (score) => score * score,
+  };
+}
 
-const energyConsideration: IConsideration<ExampleContext> = {
-  evaluate: (context) => (100 - context.energy) / 100, // Normalize energy (0 to 1)
-  curveFunction: (score) => score, // Linear curve
-};
+function createEnergyConsideration(): IConsideration<ExampleContext> {
+  return {
+    evaluate: (context) => (100 - context.energy) / 100,
+    curveFunction: (score) => score,
+  };
+}
 
-// Mock appraisals
-const hungerAppraisal: IAppraisal<ExampleContext> = {
-  id: "hunger",
-  action: { type: "Eat" },
-  considerations: [
-    { consideration: hungerConsideration },
-  ],
-  weight: 1,
-  scoringFunction: (scores) => scores.reduce((a, b) => a + b, 0) / scores.length, // Average scoring
-};
+function createHungerAppraisal(): IAppraisal<ExampleContext> {
+  return {
+    id: "hunger",
+    action: { type: "Eat" },
+    considerations: [{ consideration: createHungerConsideration() }],
+    weight: 1,
+    scoringFunction: (scores) => scores.reduce((a, b) => a + b, 0) / scores.length,
+  };
+}
 
-const energyAppraisal: IAppraisal<ExampleContext> = {
-  id: "energy",
-  action: { type: "Rest" },
-  considerations: [
-    { consideration: energyConsideration },
-  ],
-  weight: 1,
-  scoringFunction: (scores) => scores.reduce((a, b) => a + b, 0) / scores.length, // Average scoring
-};
+function createEnergyAppraisal(): IAppraisal<ExampleContext> {
+  return {
+    id: "energy",
+    action: { type: "Rest" },
+    considerations: [{ consideration: createEnergyConsideration() }],
+    weight: 1,
+    scoringFunction: (scores) => scores.reduce((a, b) => a + b, 0) / scores.length,
+  };
+}
 
 describe("Reasoner", () => {
   it("should return the best action based on appraisals", () => {
     const context: ExampleContext = { hunger: 80, energy: 50 };
     const reasoner = new Reasoner<ExampleContext>();
 
-    reasoner.addAppraisal(hungerAppraisal);
-    reasoner.addAppraisal(energyAppraisal);
+    reasoner.addAppraisal(createHungerAppraisal());
+    reasoner.addAppraisal(createEnergyAppraisal());
 
     let bestAction = reasoner.getBestAction(context);
 
@@ -67,6 +69,18 @@ describe("Reasoner", () => {
     const context: ExampleContext = { hunger: 50, energy: 50 };
     const reasoner = new Reasoner<ExampleContext>();
 
+    const flatConsideration: IConsideration<ExampleContext> = {
+      evaluate: (ctx) => ctx.hunger / 100,
+    };
+
+    const flatEnergyConsideration: IConsideration<ExampleContext> = {
+      evaluate: (ctx) => (100 - ctx.energy) / 100,
+    };
+
+    const hungerAppraisal = createHungerAppraisal();
+    const energyAppraisal = createEnergyAppraisal();
+    hungerAppraisal.considerations = [{ consideration: flatConsideration }];
+    energyAppraisal.considerations = [{ consideration: flatEnergyConsideration }];
     hungerAppraisal.weight = 0.5;
     energyAppraisal.weight = 1;
 
@@ -81,27 +95,39 @@ describe("Reasoner", () => {
 
     bestAction = reasoner.getBestAction(context);
     expect(bestAction).toEqual({ type: "Eat" })
-
-    hungerAppraisal.weight = 1;
-    energyAppraisal.weight = 1;
   });
 
   it("should choose an action randomly if multiple appraisals return the same score", () => {
-    //const randomizeActionSpy = vi.fn(getRandomAction)
     const randomizeActionSpy = vi.spyOn(utils, "getRandomAction");
 
     const context: ExampleContext = { hunger: 50, energy: 50 };
     const reasoner = new Reasoner<ExampleContext>();
 
-    reasoner.addAppraisal(hungerAppraisal);
-    reasoner.addAppraisal(energyAppraisal);
+    const flatConsideration: IConsideration<ExampleContext> = {
+      evaluate: () => 0.5,
+    };
+
+    reasoner.addAppraisal({
+      id: "a",
+      action: { type: "Eat" },
+      considerations: [{ consideration: flatConsideration }],
+      weight: 1,
+      scoringFunction: (scores) => scores.reduce((a, b) => a + b, 0) / scores.length,
+    });
+
+    reasoner.addAppraisal({
+      id: "b",
+      action: { type: "Rest" },
+      considerations: [{ consideration: flatConsideration }],
+      weight: 1,
+      scoringFunction: (scores) => scores.reduce((a, b) => a + b, 0) / scores.length,
+    });
 
     reasoner.getBestAction(context);
 
     expect(randomizeActionSpy).toHaveBeenCalled();
     randomizeActionSpy.mockRestore();
   });
-
 
   it("should handle multiple considerations for a single appraisal", () => {
     const context: ExampleContext = { hunger: 50, energy: 50, distanceToBed: 10, distanceToFood: 20 };
@@ -115,8 +141,9 @@ describe("Reasoner", () => {
       evaluate: context => Math.max(0, 1 - context.distanceToBed! / 100)
     }
 
+    const hungerAppraisal = createHungerAppraisal();
+    const energyAppraisal = createEnergyAppraisal();
     hungerAppraisal.considerations.push({ consideration: distanceToFoodConsideration });
-
     energyAppraisal.considerations.push({ consideration: distanceToBedConsideration });
 
     reasoner.addAppraisal(hungerAppraisal);

@@ -6,7 +6,9 @@
     "dev": "vite",
     "build": "tsc",
     "preview": "vite preview",
-    "test": "npx vitest"
+    "test": "npx vitest",
+    "example:rpg": "npx tsx examples/rpg_npc.ts",
+    "example:interactive": "npx vite examples/interactive --open"
   },
   "devDependencies": {
     "eslint": "^9.9.1",
