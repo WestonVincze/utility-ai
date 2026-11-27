@@ -5,86 +5,145 @@ export interface Action {
 }
 
 /**
- * Game state passed to every consideration. Any object type works as a context;
- * this alias is kept for convenience and backwards compatibility.
+ * Combines consideration scores (each 0–1) into one 0–1 score.
+ * `weights` holds each consideration's importance (default 1), aligned with `scores`.
  */
-export type IContext = Record<string, any>;
+export interface ScoringFunction {
+  (scores: readonly number[], weights: readonly number[]): number;
+  /** When true, a consideration scoring 0 ends evaluation early with a combined score of 0. */
+  vetoOnZero?: boolean;
+}
 
-/** Combines the (curved, weighted) consideration scores of an appraisal into one score. */
-export type ScoringFunction = (scores: readonly number[]) => number;
+/** Transforms a 0–1 input into a 0–1 output. */
+export type CurveFunction = (x: number) => number;
 
-/** Transforms a raw consideration score, usually in the 0–1 range. */
-export type CurveFunction = (score: number) => number;
+/** One time-stamped record of an appraisal (or appraisal + target) being selected. */
+export interface HistoryEntry {
+  /** When it most recently became the current decision. */
+  startedAt: number;
+  /** The last time it was selected (it stays current until something else wins or `endCurrent()` is called). */
+  lastActiveAt: number;
+  /** How many separate times it became the current decision. */
+  count: number;
+}
 
-/** Evaluates one aspect of the context. */
-export interface IConsideration<TContext, TParams = undefined> {
-  /** Optional label, surfaced in `Reasoner.evaluate()` results and logs. */
+/** Read-only view of what a Reasoner has decided before. Times use the Reasoner's `now()` units. */
+export interface DecisionHistory {
+  /** The decision in progress, or null. */
+  readonly current: Decision | null;
+  get(appraisalId: string, target?: unknown): HistoryEntry | undefined;
+  /** Time since it was last selected; `Infinity` if never. */
+  timeSince(appraisalId: string, target?: unknown): number;
+  /** Whether it is the current decision. */
+  isCurrent(appraisalId: string, target?: unknown): boolean;
+}
+
+/** Second argument passed to `IConsideration.evaluate`. */
+export interface EvaluationInput<TTarget = any, TParams = any> {
+  /** The candidate target, or `undefined` for appraisals without `targets`. */
+  target: TTarget;
+  params: TParams;
+  history: DecisionHistory;
+  now: number;
+}
+
+/** Scores one aspect of a decision. */
+export interface IConsideration<TContext, TTarget = any, TParams = any> {
+  /** Label shown in `Reasoner.evaluate()` results. */
   name?: string;
-  /** Returns a raw score, normally normalised to 0–1. */
-  evaluate: (context: TContext, params?: TParams) => number;
-  /** Applied to the raw score before weighting. */
-  curveFunction?: CurveFunction;
-  /** Default weight; overridden by `ConsiderationEntry.weight`. Defaults to 1. */
+  /** Returns a raw value, normally 0–1. After the curve, it is clamped to 0–1 (NaN becomes 0). */
+  evaluate: (context: TContext, input: EvaluationInput<TTarget, TParams>) => number;
+  curve?: CurveFunction;
+  /** Importance passed to the scoring function (default 1). Never pushes scores above 1. */
   weight?: number;
 }
 
-/** A consideration as used by a specific appraisal. */
-export interface ConsiderationEntry<TContext> {
-  consideration: IConsideration<TContext, any>;
-  params?: any;
-  /** Overrides `consideration.weight` for this appraisal only. */
+/** A consideration plus per-appraisal settings. */
+export interface ConsiderationEntry<TContext, TTarget = any> {
+  consideration: IConsideration<TContext, TTarget, any>;
+  params?: unknown;
+  /** Overrides `consideration.weight`. */
   weight?: number;
+  /** Overrides `consideration.curve`. */
+  curve?: CurveFunction;
 }
 
-/** Pairs an action with the considerations that score it. */
-export interface IAppraisal<TContext, TAction extends Action = Action> {
+/** An action, the considerations that score it, and how it competes with other appraisals. */
+export interface IAppraisal<TContext, TAction extends Action = Action, TTarget = any> {
   id: string;
   action: TAction;
   /**
-   * Scored and combined by `scoringFunction`. An appraisal with no considerations
-   * scores a constant 1 × weight, which is handy for fallback actions.
+   * Candidate targets. Each one is scored separately and the best becomes `Decision.target`.
+   * An empty result means the appraisal can't be chosen.
    */
-  considerations: ConsiderationEntry<TContext>[];
-  /** Multiplies the combined score. Defaults to the Reasoner's `defaultWeight`. */
+  targets?: (context: TContext) => Iterable<TTarget>;
+  /** With no considerations, the combined score is 1 (a constant fallback scaled by `weight`). */
+  considerations: (IConsideration<TContext, TTarget, any> | ConsiderationEntry<TContext, TTarget>)[];
+  /** Defaults to the Reasoner's `defaultScoring` (`scoring.product`). */
+  scoring?: ScoringFunction;
+  /** Multiplies the combined 0–1 score. Default 1. */
   weight?: number;
-  /** Defaults to the Reasoner's `defaultScoringFunction`. */
-  scoringFunction?: ScoringFunction;
+  /**
+   * Higher tiers win outright: lower tiers are only considered when every
+   * candidate in the higher tiers scores 0. Default 0.
+   */
+  priority?: number;
+  /** After it stops being current, it can't be selected again for this long (in `now()` units). */
+  cooldown?: number;
+  /** Score bonus while it is the current decision, e.g. 0.2 = +20%. Overrides the Reasoner's `inertia`. */
+  inertia?: number;
 }
 
-/** Score breakdown of one consideration, returned by `Reasoner.evaluate()`. */
+/** The outcome of `Reasoner.decide()`. */
+export interface Decision<TAction extends Action = Action> {
+  appraisalId: string;
+  action: TAction;
+  /** The chosen target, or `undefined` for appraisals without `targets`. */
+  target: unknown;
+  score: number;
+  priority: number;
+}
+
+/** A scored option, as passed to selection functions. */
+export interface Candidate<TAction extends Action = Action> extends Decision<TAction> {}
+
+/** Picks one candidate from the winning priority tier. All candidates have a score above 0. */
+export type SelectionFunction = <TAction extends Action>(
+  candidates: readonly Candidate<TAction>[],
+  random: () => number,
+) => Candidate<TAction>;
+
+/** Score breakdown of one consideration. */
 export interface ConsiderationResult {
   name?: string;
-  /** Value returned by `evaluate`. */
   raw: number;
-  /** Value after `curveFunction` (equal to `raw` when there is no curve). */
-  curved: number;
-  weight: number;
-  /** `curved × weight`, the value passed to the scoring function. */
+  /** After the curve and clamping to 0–1. */
   score: number;
+  weight: number;
 }
 
-/** Score breakdown of one appraisal, returned by `Reasoner.evaluate()`. */
-export interface AppraisalResult<TAction extends Action = Action> {
-  id: string;
-  action: TAction;
+/** Score breakdown of one appraisal/target pair, returned by `Reasoner.evaluate()`. */
+export interface CandidateResult<TAction extends Action = Action> extends Candidate<TAction> {
   considerations: ConsiderationResult[];
-  /** Output of the scoring function. */
+  /** Output of the scoring function, 0–1. */
   combined: number;
   weight: number;
-  /** `combined × weight`, the value compared between appraisals. */
-  score: number;
+  /** Inertia multiplier applied (1 when not current). */
+  inertia: number;
+  /** True when blocked by `cooldown` (its score is 0). */
+  onCooldown: boolean;
 }
 
 /**
  * Builds a consideration entry with type-checked `params`.
  *
  * @example
- * considerations: [consider(distanceTo, { target: "food" }, 2)]
+ * considerations: [consider(distanceTo, { maxDistance: 50 })]
  */
-export function consider<TContext, TParams>(
-  consideration: IConsideration<TContext, TParams>,
-  params?: TParams,
-  weight?: number,
-): ConsiderationEntry<TContext> {
-  return { consideration, params, weight };
+export function consider<TContext, TTarget, TParams>(
+  consideration: IConsideration<TContext, TTarget, TParams>,
+  params: TParams,
+  options: { weight?: number; curve?: CurveFunction } = {},
+): ConsiderationEntry<TContext, TTarget> {
+  return { consideration, params, ...options };
 }

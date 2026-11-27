@@ -1,255 +1,289 @@
 import { describe, it, expect, vi } from "vitest";
-import { Reasoner, IAppraisal, IConsideration, consider, curves, scoring } from "./index";
+import { Reasoner, IAppraisal, IConsideration, consider, curves, scoring, selection } from "./index";
 
-interface ExampleContext {
+interface Ctx {
   hunger: number;
   energy: number;
-  distanceToFood?: number;
-  distanceToBed?: number;
+  foods?: { name: string; distance: number }[];
+  threat?: boolean;
 }
 
-function createHungerConsideration(): IConsideration<ExampleContext> {
-  return {
-    name: "hunger",
-    evaluate: (context) => context.hunger / 100,
-    curveFunction: (score) => score * score,
-  };
+const hunger: IConsideration<Ctx> = { name: "hunger", evaluate: (c) => c.hunger / 100 };
+const fatigue: IConsideration<Ctx> = { name: "fatigue", evaluate: (c) => 1 - c.energy / 100 };
+const constant = (value: number): IConsideration<Ctx> => ({ evaluate: () => value });
+
+const eat: IAppraisal<Ctx> = { id: "eat", action: { type: "Eat" }, considerations: [hunger] };
+const rest: IAppraisal<Ctx> = { id: "rest", action: { type: "Rest" }, considerations: [fatigue] };
+
+/** A clock the test controls. */
+function clock() {
+  let time = 0;
+  return { now: () => time, advance: (by: number) => (time += by) };
 }
 
-function createEnergyConsideration(): IConsideration<ExampleContext> {
-  return {
-    name: "fatigue",
-    evaluate: (context) => (100 - context.energy) / 100,
-  };
-}
-
-function createHungerAppraisal(): IAppraisal<ExampleContext> {
-  return {
-    id: "hunger",
-    action: { type: "Eat" },
-    considerations: [{ consideration: createHungerConsideration() }],
-  };
-}
-
-function createEnergyAppraisal(): IAppraisal<ExampleContext> {
-  return {
-    id: "energy",
-    action: { type: "Rest" },
-    considerations: [{ consideration: createEnergyConsideration() }],
-  };
-}
-
-const constant = (value: number): IConsideration<ExampleContext> => ({ evaluate: () => value });
-
-describe("Reasoner", () => {
-  it("returns the best action based on appraisals", () => {
-    const context: ExampleContext = { hunger: 80, energy: 50 };
-    const reasoner = new Reasoner([createHungerAppraisal(), createEnergyAppraisal()]);
-
-    // 0.8² = 0.64 beats 0.5
-    expect(reasoner.getBestAction(context)).toEqual({ type: "Eat" });
-
-    context.hunger -= 50;
-    // 0.3² = 0.09 loses to 0.5
-    expect(reasoner.getBestAction(context)).toEqual({ type: "Rest" });
+describe("Reasoner.decide", () => {
+  it("picks the highest-scoring appraisal", () => {
+    const reasoner = new Reasoner([eat, rest]);
+    expect(reasoner.decide({ hunger: 80, energy: 50 })?.action).toEqual({ type: "Eat" });
+    expect(reasoner.decide({ hunger: 30, energy: 50 })?.action).toEqual({ type: "Rest" });
   });
 
-  it("applies curve functions", () => {
-    const reasoner = new Reasoner<ExampleContext>();
-    reasoner.addAppraisal(createHungerAppraisal());
-    const [result] = reasoner.evaluate({ hunger: 50, energy: 50 });
-    expect(result.considerations[0]).toMatchObject({ raw: 0.5, curved: 0.25, score: 0.25 });
+  it("returns appraisal id, score and priority", () => {
+    const decision = new Reasoner([eat]).decide({ hunger: 50, energy: 0 });
+    expect(decision).toEqual({ appraisalId: "eat", action: { type: "Eat" }, target: undefined, score: 0.5, priority: 0 });
   });
 
-  it("factors in the weight of an appraisal", () => {
-    const context: ExampleContext = { hunger: 50, energy: 50 };
-    const hunger: IAppraisal<ExampleContext> = { id: "h", action: { type: "Eat" }, considerations: [{ consideration: constant(0.5) }], weight: 0.5 };
-    const energy: IAppraisal<ExampleContext> = { id: "e", action: { type: "Rest" }, considerations: [{ consideration: constant(0.5) }], weight: 1 };
-    const reasoner = new Reasoner([hunger, energy]);
-
-    expect(reasoner.getBestAction(context)).toEqual({ type: "Rest" });
-
-    hunger.weight = 1;
-    energy.weight = 0.5;
-    expect(reasoner.getBestAction(context)).toEqual({ type: "Eat" });
-  });
-
-  it("prefers an entry weight over the consideration's own weight", () => {
-    const reasoner = new Reasoner<ExampleContext>([
-      { id: "a", action: { type: "A" }, considerations: [{ consideration: { evaluate: () => 0.5, weight: 4 }, weight: 2 }] },
+  it("clamps consideration scores to 0–1 and treats NaN as 0", () => {
+    const reasoner = new Reasoner<Ctx>([
+      { id: "a", action: { type: "A" }, considerations: [constant(5), constant(-3), constant(NaN)], scoring: scoring.average },
     ]);
-    expect(reasoner.evaluate({ hunger: 0, energy: 0 })[0].score).toBe(1);
+    const [result] = reasoner.evaluate({ hunger: 0, energy: 0 });
+    expect(result.considerations.map((c) => c.score)).toEqual([1, 0, 0]);
+    expect(result.combined).toBeCloseTo(1 / 3);
   });
 
-  it("passes typed params through consider()", () => {
-    const distance: IConsideration<ExampleContext, { key: "distanceToFood" | "distanceToBed" }> = {
-      evaluate: (ctx, params) => 1 - (ctx[params!.key] ?? 100) / 100,
-    };
-    const reasoner = new Reasoner<ExampleContext>([
-      { id: "food", action: { type: "Eat" }, considerations: [consider(distance, { key: "distanceToFood" })] },
-      { id: "bed", action: { type: "Rest" }, considerations: [consider(distance, { key: "distanceToBed" })] },
+  it("applies curves, with entry curves overriding consideration curves", () => {
+    const curved: IConsideration<Ctx> = { evaluate: () => 0.5, curve: curves.quadratic };
+    const reasoner = new Reasoner<Ctx>([
+      { id: "own", action: { type: "A" }, considerations: [curved] },
+      { id: "override", action: { type: "B" }, considerations: [{ consideration: curved, curve: curves.inverse() }] },
     ]);
-    expect(reasoner.getBestAction({ hunger: 0, energy: 0, distanceToFood: 80, distanceToBed: 10 })).toEqual({ type: "Rest" });
+    const scores = Object.fromEntries(reasoner.evaluate({ hunger: 0, energy: 0 }).map((r) => [r.appraisalId, r.score]));
+    expect(scores).toEqual({ own: 0.25, override: 0.5 });
   });
 
-  it("breaks ties with the injected random source", () => {
-    const random = vi.fn(() => 0.99);
-    const reasoner = new Reasoner<ExampleContext>(
-      [
-        { id: "a", action: { type: "Eat" }, considerations: [{ consideration: constant(0.5) }] },
-        { id: "b", action: { type: "Rest" }, considerations: [{ consideration: constant(0.5) }] },
-      ],
-      { random },
-    );
-
-    expect(reasoner.getBestAction({ hunger: 50, energy: 50 })).toEqual({ type: "Rest" });
-    expect(random).toHaveBeenCalledOnce();
+  it("uses consideration weights as importance, never above 1", () => {
+    const reasoner = new Reasoner<Ctx>([
+      {
+        id: "a", action: { type: "A" }, scoring: scoring.average,
+        considerations: [{ consideration: constant(1), weight: 3 }, constant(0)],
+      },
+    ]);
+    expect(reasoner.evaluate({ hunger: 0, energy: 0 })[0].score).toBe(0.75);
   });
 
-  it("handles multiple considerations for a single appraisal", () => {
-    const context: ExampleContext = { hunger: 50, energy: 50, distanceToBed: 10, distanceToFood: 20 };
-    const hunger = createHungerAppraisal();
-    const energy = createEnergyAppraisal();
-    hunger.considerations.push({ consideration: { evaluate: (c) => Math.max(0, 1 - c.distanceToFood! / 100) } });
-    energy.considerations.push({ consideration: { evaluate: (c) => Math.max(0, 1 - c.distanceToBed! / 100) } });
+  it("multiplies the combined score by the appraisal weight", () => {
+    const reasoner = new Reasoner<Ctx>([
+      { ...eat, weight: 0.5 },
+      { ...rest, weight: 1 },
+    ]);
+    expect(reasoner.decide({ hunger: 50, energy: 50 })?.appraisalId).toBe("rest");
+  });
 
-    expect(new Reasoner([hunger, energy]).getBestAction(context)).toEqual({ type: "Rest" });
+  it("vetoes with a zero under the default scoring and stops evaluating early", () => {
+    const later = vi.fn(() => 1);
+    const reasoner = new Reasoner<Ctx>([
+      { id: "a", action: { type: "A" }, considerations: [constant(0), { evaluate: later }] },
+    ]);
+    expect(reasoner.decide({ hunger: 0, energy: 0 })).toBeNull();
+    expect(later).not.toHaveBeenCalled();
   });
 
   it("scores an appraisal with no considerations as its weight", () => {
-    const reasoner = new Reasoner<ExampleContext>([
-      { id: "idle", action: { type: "Idle" }, considerations: [], weight: 0.1 },
-      { id: "eat", action: { type: "Eat" }, considerations: [{ consideration: constant(0) }] },
-    ]);
-    expect(reasoner.getBestAction({ hunger: 0, energy: 0 })).toEqual({ type: "Idle" });
+    const reasoner = new Reasoner<Ctx>([eat, { id: "idle", action: { type: "Idle" }, considerations: [], weight: 0.1 }]);
+    expect(reasoner.decide({ hunger: 0, energy: 100 })?.appraisalId).toBe("idle");
   });
 
-  it("returns null when no appraisal has a finite score", () => {
-    const reasoner = new Reasoner<ExampleContext>([
-      { id: "nan", action: { type: "A" }, considerations: [{ consideration: constant(NaN) }] },
-    ]);
-    expect(reasoner.getBestAction({ hunger: 0, energy: 0 })).toBeNull();
-    expect(new Reasoner<ExampleContext>().getBestAction({ hunger: 0, energy: 0 })).toBeNull();
+  it("returns null when nothing scores above 0", () => {
+    expect(new Reasoner([eat]).decide({ hunger: 0, energy: 0 })).toBeNull();
+    expect(new Reasoner<Ctx>().decide({ hunger: 0, energy: 0 })).toBeNull();
   });
 
-  it("removes appraisals by id and by action type", () => {
-    const reasoner = new Reasoner([createHungerAppraisal(), createEnergyAppraisal()]);
-    reasoner.removeAppraisalById("hunger");
-    expect(reasoner.getAppraisals().map((a) => a.id)).toEqual(["energy"]);
+  it("passes typed params through consider()", () => {
+    const above: IConsideration<Ctx, unknown, { min: number }> = {
+      evaluate: (c, { params }) => (c.hunger >= params.min ? 1 : 0),
+    };
+    const reasoner = new Reasoner<Ctx>([{ id: "a", action: { type: "A" }, considerations: [consider(above, { min: 40 })] }]);
+    expect(reasoner.decide({ hunger: 30, energy: 0 })).toBeNull();
+    expect(reasoner.decide({ hunger: 50, energy: 0 })?.appraisalId).toBe("a");
+  });
+
+  it("includes extra appraisals for a single call", () => {
+    const reasoner = new Reasoner([eat]);
+    const flee: IAppraisal<Ctx> = { id: "flee", action: { type: "Flee" }, considerations: [], weight: 5 };
+    expect(reasoner.decide({ hunger: 50, energy: 50 }, [flee])?.appraisalId).toBe("flee");
+    expect(reasoner.decide({ hunger: 50, energy: 50 })?.appraisalId).toBe("eat");
+  });
+
+  it("returns custom action types", () => {
+    type NpcAction = { type: "Eat"; parameters: { food: string } };
+    const reasoner = new Reasoner<Ctx, NpcAction>([
+      { id: "eat", action: { type: "Eat", parameters: { food: "apple" } }, considerations: [] },
+    ]);
+    expect(reasoner.decide({ hunger: 0, energy: 0 })?.action.parameters.food).toBe("apple");
+  });
+});
+
+describe("targets", () => {
+  const near: IConsideration<Ctx, { distance: number }> = {
+    name: "near",
+    evaluate: (_, { target }) => 1 - target.distance / 100,
+  };
+  const eatFood: IAppraisal<Ctx, { type: string }, { name: string; distance: number }> = {
+    id: "eat", action: { type: "Eat" }, targets: (c) => c.foods ?? [], considerations: [hunger, near],
+  };
+
+  it("scores each target and returns the best one", () => {
+    const foods = [{ name: "far", distance: 80 }, { name: "close", distance: 10 }];
+    const decision = new Reasoner([eatFood]).decide({ hunger: 100, energy: 100, foods });
+    expect(decision?.target).toBe(foods[1]);
+  });
+
+  it("skips an appraisal with no targets", () => {
+    const reasoner = new Reasoner<Ctx>([eatFood, { id: "idle", action: { type: "Idle" }, considerations: [], weight: 0.01 }]);
+    expect(reasoner.decide({ hunger: 100, energy: 100, foods: [] })?.appraisalId).toBe("idle");
+  });
+
+  it("lists every target in evaluate()", () => {
+    const foods = [{ name: "a", distance: 50 }, { name: "b", distance: 20 }];
+    const results = new Reasoner([eatFood]).evaluate({ hunger: 100, energy: 100, foods });
+    expect(results.map((r) => (r.target as { name: string }).name)).toEqual(["b", "a"]);
+    expect(results[0].considerations.map((c) => c.name)).toEqual(["hunger", "near"]);
+  });
+});
+
+describe("priority", () => {
+  const flee: IAppraisal<Ctx> = {
+    id: "flee", action: { type: "Flee" }, priority: 10,
+    considerations: [{ evaluate: (c) => (c.threat ? 0.1 : 0) }],
+  };
+
+  it("lets a higher tier win even with a lower score", () => {
+    const reasoner = new Reasoner([eat, flee]);
+    expect(reasoner.decide({ hunger: 100, energy: 0, threat: true })?.appraisalId).toBe("flee");
+  });
+
+  it("falls through to lower tiers when a higher tier scores 0", () => {
+    const reasoner = new Reasoner([eat, flee]);
+    expect(reasoner.decide({ hunger: 100, energy: 0, threat: false })?.appraisalId).toBe("eat");
+  });
+
+  it("does not evaluate lower tiers once a higher tier has a candidate", () => {
+    const evaluate = vi.fn(() => 1);
+    const reasoner = new Reasoner<Ctx>([flee, { id: "low", action: { type: "Low" }, priority: -1, considerations: [{ evaluate }] }]);
+    reasoner.decide({ hunger: 0, energy: 0, threat: true });
+    expect(evaluate).not.toHaveBeenCalled();
+  });
+});
+
+describe("selection", () => {
+  const a: IAppraisal<Ctx> = { id: "a", action: { type: "A" }, considerations: [constant(0.5)] };
+  const b: IAppraisal<Ctx> = { id: "b", action: { type: "B" }, considerations: [constant(0.5)] };
+
+  it("breaks exact ties with the random source", () => {
+    expect(new Reasoner([a, b], { random: () => 0 }).decide({ hunger: 0, energy: 0 })?.appraisalId).toBe("b");
+    expect(new Reasoner([a, b], { random: () => 0.99 }).decide({ hunger: 0, energy: 0 })?.appraisalId).toBe("a");
+  });
+
+  it("supports weighted random selection", () => {
+    const low: IAppraisal<Ctx> = { id: "low", action: { type: "L" }, considerations: [constant(0.25)] };
+    const high: IAppraisal<Ctx> = { id: "high", action: { type: "H" }, considerations: [constant(0.75)] };
+    const pick = (roll: number) =>
+      new Reasoner([low, high], { selection: selection.weightedRandom(), random: () => roll }).decide({ hunger: 0, energy: 0 })?.appraisalId;
+    // Sorted [high 0.75, low 0.25]: rolls below 0.75 land on high.
+    expect(pick(0.5)).toBe("high");
+    expect(pick(0.9)).toBe("low");
+  });
+});
+
+describe("history, inertia and cooldowns", () => {
+  it("records the current decision and when it started", () => {
+    const { now, advance } = clock();
+    const reasoner = new Reasoner([eat, rest], { now });
+    reasoner.decide({ hunger: 90, energy: 50 });
+    advance(5);
+    reasoner.decide({ hunger: 90, energy: 50 });
+
+    expect(reasoner.history.current?.appraisalId).toBe("eat");
+    expect(reasoner.history.get("eat")).toEqual({ startedAt: 0, lastActiveAt: 5, count: 1 });
+    advance(2);
+    expect(reasoner.history.timeSince("eat")).toBe(2);
+    expect(reasoner.history.timeSince("rest")).toBe(Infinity);
+  });
+
+  it("keeps the current decision with inertia until another option is clearly better", () => {
+    const reasoner = new Reasoner([eat, rest], { inertia: 0.25 });
+    expect(reasoner.decide({ hunger: 60, energy: 50 })?.appraisalId).toBe("eat");
+    // Rest now scores 0.7 vs Eat 0.6 × 1.25 = 0.75: stay.
+    expect(reasoner.decide({ hunger: 60, energy: 30 })?.appraisalId).toBe("eat");
+    // Rest 0.8 beats 0.75: switch.
+    expect(reasoner.decide({ hunger: 60, energy: 20 })?.appraisalId).toBe("rest");
+  });
+
+  it("blocks an appraisal for its cooldown after it stops being current", () => {
+    const { now, advance } = clock();
+    const reasoner = new Reasoner([{ ...eat, cooldown: 10 }, rest], { now });
+    expect(reasoner.decide({ hunger: 90, energy: 50 })?.appraisalId).toBe("eat");
+    expect(reasoner.decide({ hunger: 90, energy: 50 })?.appraisalId).toBe("eat"); // continuing is allowed
+    reasoner.endCurrent();
+
+    advance(9);
+    expect(reasoner.decide({ hunger: 90, energy: 50 })?.appraisalId).toBe("rest");
+    expect(reasoner.evaluate({ hunger: 90, energy: 50 }).find((r) => r.appraisalId === "eat")?.onCooldown).toBe(true);
+    advance(1);
+    expect(reasoner.decide({ hunger: 90, energy: 50 })?.appraisalId).toBe("eat");
+  });
+
+  it("gives considerations the history, e.g. for novelty per target", () => {
+    const { now, advance } = clock();
+    const spots = ["rock", "tree"];
+    const novelty: IConsideration<Ctx, string> = {
+      evaluate: (_, { history, target }) => Math.min(1, history.timeSince("explore", target) / 10),
+    };
+    const explore: IAppraisal<Ctx> = { id: "explore", action: { type: "Explore" }, targets: () => spots, considerations: [novelty] };
+    const reasoner = new Reasoner([explore], { now, random: () => 0.99 });
+
+    const first = reasoner.decide({ hunger: 0, energy: 0 })?.target;
+    reasoner.endCurrent();
+    advance(1);
+    const second = reasoner.decide({ hunger: 0, energy: 0 })?.target;
+    expect(new Set([first, second])).toEqual(new Set(spots));
+    expect(reasoner.history.get("explore")?.count).toBe(2);
+  });
+
+  it("ends the current decision when nothing is selected", () => {
+    const reasoner = new Reasoner([eat]);
+    reasoner.decide({ hunger: 50, energy: 0 });
+    reasoner.decide({ hunger: 0, energy: 0 });
+    expect(reasoner.history.current).toBeNull();
+  });
+
+  it("notifies listeners with the previous decision", () => {
+    const reasoner = new Reasoner([eat, rest]);
+    const listener = vi.fn();
+    const remove = reasoner.onDecision(listener);
+
+    reasoner.decide({ hunger: 90, energy: 50 });
+    reasoner.decide({ hunger: 0, energy: 0 });
+    expect(listener.mock.calls.map(([d, p]) => [d.appraisalId, p?.appraisalId ?? null])).toEqual([["eat", null], ["rest", "eat"]]);
+
+    remove();
+    reasoner.decide({ hunger: 0, energy: 0 });
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("forgets everything on reset()", () => {
+    const reasoner = new Reasoner([eat]);
+    reasoner.decide({ hunger: 50, energy: 0 });
+    reasoner.reset();
+    expect(reasoner.history.current).toBeNull();
+    expect(reasoner.history.get("eat")).toBeUndefined();
+  });
+});
+
+describe("appraisal management", () => {
+  it("adds, removes and rejects duplicate ids", () => {
+    const reasoner = new Reasoner([eat, rest]);
+    expect(() => reasoner.addAppraisal(eat)).toThrow(/already registered/);
+    reasoner.removeAppraisal("eat");
+    expect(reasoner.getAppraisals().map((a) => a.id)).toEqual(["rest"]);
     reasoner.removeAppraisalsByActionType("Rest");
     expect(reasoner.getAppraisals()).toHaveLength(0);
   });
 
   it("does not mutate the array passed to the constructor", () => {
-    const initial = [createHungerAppraisal()];
-    const reasoner = new Reasoner(initial);
-    reasoner.addAppraisal(createEnergyAppraisal());
+    const initial = [eat];
+    new Reasoner(initial).addAppraisal(rest);
     expect(initial).toHaveLength(1);
-  });
-
-  it("includes dynamic appraisals for a single call", () => {
-    const reasoner = new Reasoner([createHungerAppraisal()]);
-    const flee: IAppraisal<ExampleContext> = { id: "flee", action: { type: "Flee" }, considerations: [], weight: 5 };
-    const context = { hunger: 50, energy: 50 };
-
-    expect(reasoner.getBestAction(context, [flee])).toEqual({ type: "Flee" });
-    expect(reasoner.getBestAction(context)).toEqual({ type: "Eat" });
-  });
-
-  it("uses the default scoring function and weight from options", () => {
-    const reasoner = new Reasoner<ExampleContext>(
-      [{ id: "a", action: { type: "A" }, considerations: [{ consideration: constant(0.5) }, { consideration: constant(0) }] }],
-      { defaultScoringFunction: scoring.max, defaultWeight: 2 },
-    );
-    expect(reasoner.evaluate({ hunger: 0, energy: 0 })[0]).toMatchObject({ combined: 0.5, weight: 2, score: 1 });
-  });
-
-  describe("decision lock", () => {
-    function setup(options = {}) {
-      let time = 0;
-      const context: ExampleContext = { hunger: 80, energy: 50 };
-      const reasoner = new Reasoner([createHungerAppraisal(), createEnergyAppraisal()], { now: () => time, ...options });
-      return { reasoner, context, advance: (ms: number) => (time += ms) };
-    }
-
-    it("re-evaluates every call by default", () => {
-      const { reasoner, context } = setup();
-      expect(reasoner.getBestAction(context)).toEqual({ type: "Eat" });
-      expect(reasoner.getBestAction(context)).toEqual({ type: "Eat" });
-      context.hunger = 0;
-      expect(reasoner.getBestAction(context)).toEqual({ type: "Rest" });
-    });
-
-    it("holds a decision for autoLockDuration seconds", () => {
-      const { reasoner, context, advance } = setup({ autoLockDuration: 1 });
-      expect(reasoner.getBestAction(context)).toEqual({ type: "Eat" });
-
-      context.hunger = 0;
-      advance(999);
-      expect(reasoner.isLocked()).toBe(true);
-      expect(reasoner.getBestAction(context)).toEqual({ type: "Eat" });
-
-      advance(1);
-      expect(reasoner.getBestAction(context)).toEqual({ type: "Rest" });
-    });
-
-    it("supports manual lock and unlock", () => {
-      const { reasoner, context } = setup();
-      reasoner.getBestAction(context);
-      reasoner.lockDecision(5);
-      context.hunger = 0;
-      expect(reasoner.getBestAction(context)).toEqual({ type: "Eat" });
-      reasoner.unlockDecision();
-      expect(reasoner.getBestAction(context)).toEqual({ type: "Rest" });
-    });
-  });
-
-  it("runs end hooks after each evaluated decision", () => {
-    const reasoner = new Reasoner([createHungerAppraisal()]);
-    const hook = vi.fn();
-    const remove = reasoner.addOnEndHook(hook);
-    const context = { hunger: 50, energy: 50 };
-
-    reasoner.getBestAction(context);
-    expect(hook).toHaveBeenCalledWith({ type: "Eat" }, context);
-
-    remove();
-    reasoner.getBestAction(context);
-    expect(hook).toHaveBeenCalledOnce();
-  });
-
-  it("returns a full breakdown from evaluate()", () => {
-    const reasoner = new Reasoner([createHungerAppraisal(), createEnergyAppraisal()]);
-    const results = reasoner.evaluate({ hunger: 50, energy: 20 });
-    expect(results.map((r) => [r.id, r.score])).toEqual([["hunger", 0.25], ["energy", 0.8]]);
-    expect(results[1].considerations[0].name).toBe("fatigue");
-  });
-
-  it("only builds log output when logging is enabled", () => {
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
-    const reasoner = new Reasoner([createHungerAppraisal()]);
-    reasoner.getBestAction({ hunger: 50, energy: 50 });
-    expect(log).not.toHaveBeenCalled();
-
-    reasoner.enableLogging();
-    reasoner.getBestAction({ hunger: 50, energy: 50 });
-    expect(log).toHaveBeenCalled();
-    log.mockRestore();
-  });
-
-  it("returns custom action types", () => {
-    type NpcAction = { type: "Eat"; parameters: { food: string } };
-    const reasoner = new Reasoner<ExampleContext, NpcAction>([
-      { id: "eat", action: { type: "Eat", parameters: { food: "apple" } }, considerations: [] },
-    ]);
-    const action = reasoner.getBestAction({ hunger: 0, energy: 0 });
-    expect(action?.parameters.food).toBe("apple");
-  });
-
-  it("works with the built-in curves", () => {
-    const reasoner = new Reasoner<ExampleContext>([
-      { id: "a", action: { type: "A" }, considerations: [{ consideration: { evaluate: () => 0.2, curveFunction: curves.inverse() } }] },
-    ]);
-    expect(reasoner.evaluate({ hunger: 0, energy: 0 })[0].score).toBeCloseTo(0.8);
   });
 });

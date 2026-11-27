@@ -1,7 +1,7 @@
 {
   "name": "utilitai",
   "version": "0.0.4",
-  "description": "Typed utility AI decision making for games and agents",
+  "description": "Typed utility AI for games, simulations and apps: targets, priorities, history and data-driven behaviour",
   "keywords": [
     "utility",
     "ai",
@@ -11,7 +11,10 @@
     "appraisal",
     "consideration",
     "decision-making",
-    "typescript"
+    "typescript",
+    "game-ai",
+    "npc",
+    "dual-utility"
   ],
   "author": "Weston Vincze",
   "license": "MIT",
@@ -46,8 +49,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest",
     "prepublishOnly": "npm run typecheck && vitest run && npm run build",
-    "example:rpg": "tsx examples/rpg_npc.ts",
-    "example:interactive": "vite examples/interactive --open"
+    "example": "tsx examples/villager/run.ts"
   },
   "devDependencies": {
     "eslint": "^9.9.1",
@@ -55,7 +57,6 @@
     "prettier-eslint": "^16.3.0",
     "tsx": "^4.23.15",
     "typescript": "^5.2.2",
-    "vite": "^5.3.4",
     "vitest": "^3.1.4"
   },
   "directories": {

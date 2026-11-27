@@ -1,241 +1,242 @@
-import { average } from "./scoring.js";
+import { clamp } from "./curves.js";
+import { History } from "./history.js";
+import { compensatedProduct } from "./scoring.js";
+import { best } from "./selection.js";
 import type {
   Action,
-  AppraisalResult,
+  Candidate,
+  CandidateResult,
+  Decision,
+  DecisionHistory,
+  EvaluationInput,
   IAppraisal,
   ScoringFunction,
+  SelectionFunction,
 } from "./types.js";
 
 export interface ReasonerOptions {
-  /** Used by appraisals without a `scoringFunction`. Defaults to `average`. */
-  defaultScoringFunction?: ScoringFunction;
-  /** Used by appraisals without a `weight`. Defaults to 1. */
-  defaultWeight?: number;
+  /** Used by appraisals without `scoring`. Default: `scoring.compensatedProduct`. */
+  defaultScoring?: ScoringFunction;
+  /** Picks a candidate from the winning priority tier. Default: `selection.best`. */
+  selection?: SelectionFunction;
   /**
-   * After each new decision, keep returning it for this many seconds before
-   * re-evaluating. Prevents flip-flopping between close scores. Defaults to 0 (off).
+   * Score bonus for the current decision, e.g. 0.2 = +20%. Stops agents
+   * flip-flopping between close options. Default 0.
    */
-  autoLockDuration?: number;
-  /** Random source in [0, 1) used to break ties. Defaults to `Math.random`. */
-  random?: () => number;
+  inertia?: number;
   /**
-   * Current time in milliseconds, used by decision locks. Defaults to `Date.now`.
-   * Pass your game clock for paused, fixed-step or turn-based games.
+   * Current time, used for history and cooldowns. Any unit works as long as
+   * cooldowns use the same one: pass a tick or turn counter for simulations.
+   * Default: `Date.now` (milliseconds).
    */
   now?: () => number;
+  /** Random source in [0, 1) for selection. Default: `Math.random`. */
+  random?: () => number;
 }
 
-export type DecisionHook<TContext, TAction extends Action = Action> = (
-  action: TAction,
-  context: TContext,
+export type DecisionListener<TAction extends Action = Action> = (
+  decision: Decision<TAction>,
+  previous: Decision<TAction> | null,
 ) => void;
 
-// The library targets plain ES2020 (no DOM or Node types), so declare the one global it uses.
-declare const console: { log(...data: unknown[]): void };
-
 const NO_APPRAISALS: readonly never[] = [];
+const NO_TARGET: readonly undefined[] = [undefined];
 
 /**
- * Scores every appraisal against a context and picks the highest-scoring action.
+ * Scores appraisals against a context and picks an action. Keeps a decision
+ * history, so use one Reasoner per agent (appraisals can be shared).
  */
 export class Reasoner<TContext, TAction extends Action = Action> {
-  private appraisals: IAppraisal<TContext, TAction>[];
-  private lastAction: TAction | null = null;
-  private lockedUntil = -Infinity;
-  private logEnabled = false;
-  private onEndHooks: DecisionHook<TContext, TAction>[] = [];
+  private appraisals: IAppraisal<TContext, TAction>[] = [];
+  /** `appraisals` sorted by priority, highest first (stable). */
+  private byPriority: IAppraisal<TContext, TAction>[] = [];
+  private listeners: DecisionListener<TAction>[] = [];
+  private readonly historyStore: History;
 
-  private readonly defaultScoringFunction: ScoringFunction;
-  private readonly defaultWeight: number;
-  private readonly autoLockDuration: number;
-  private readonly random: () => number;
+  private readonly defaultScoring: ScoringFunction;
+  private readonly selection: SelectionFunction;
+  private readonly inertia: number;
   private readonly now: () => number;
+  private readonly random: () => number;
 
-  /**
-   * @param appraisals initial appraisals, checked on every evaluation (the array is copied)
-   * @param options defaults, decision locking and injectable random/time sources
-   */
   constructor(appraisals: readonly IAppraisal<TContext, TAction>[] = [], options: ReasonerOptions = {}) {
-    this.appraisals = [...appraisals];
-    this.defaultScoringFunction = options.defaultScoringFunction ?? average;
-    this.defaultWeight = options.defaultWeight ?? 1;
-    this.autoLockDuration = options.autoLockDuration ?? 0;
-    this.random = options.random ?? Math.random;
+    this.defaultScoring = options.defaultScoring ?? compensatedProduct;
+    this.selection = options.selection ?? best;
+    this.inertia = options.inertia ?? 0;
     this.now = options.now ?? Date.now;
+    this.random = options.random ?? Math.random;
+    this.historyStore = new History(this.now);
+    for (const appraisal of appraisals) this.addAppraisal(appraisal);
   }
 
-  /** Log every evaluation to the console. */
-  enableLogging(enable = true): void {
-    this.logEnabled = enable;
+  /** What has been decided before. Also passed to every consideration. */
+  get history(): DecisionHistory {
+    return this.historyStore;
   }
 
-  /**
-   * Run `hook` whenever an evaluation selects an action (not while locked).
-   * @returns a function that removes the hook
-   */
-  addOnEndHook(hook: DecisionHook<TContext, TAction>): () => void {
-    this.onEndHooks.push(hook);
-    return () => {
-      this.onEndHooks = this.onEndHooks.filter((h) => h !== hook);
-    };
-  }
-
-  /** Remove all hooks. */
-  clearOnEndHooks(): void {
-    this.onEndHooks = [];
-  }
-
-  /** The static appraisals currently registered. */
   getAppraisals(): readonly IAppraisal<TContext, TAction>[] {
     return this.appraisals;
   }
 
-  /** Add a static appraisal. */
+  /** Add an appraisal. Throws if its id is already registered. */
   addAppraisal(appraisal: IAppraisal<TContext, TAction>): void {
+    if (this.appraisals.some((a) => a.id === appraisal.id)) {
+      throw new Error(`Appraisal id "${appraisal.id}" is already registered`);
+    }
     this.appraisals.push(appraisal);
+    this.byPriority = sortByPriority(this.appraisals);
   }
 
-  /** Remove the appraisal with this id. */
-  removeAppraisalById(id: string): void {
-    this.appraisals = this.appraisals.filter((appraisal) => appraisal.id !== id);
+  removeAppraisal(id: string): void {
+    this.appraisals = this.appraisals.filter((a) => a.id !== id);
+    this.byPriority = sortByPriority(this.appraisals);
   }
 
-  /** Remove all appraisals whose action has this type. */
   removeAppraisalsByActionType(actionType: string): void {
-    this.appraisals = this.appraisals.filter((appraisal) => appraisal.action.type !== actionType);
+    this.appraisals = this.appraisals.filter((a) => a.action.type !== actionType);
+    this.byPriority = sortByPriority(this.appraisals);
   }
 
   /**
-   * Lock decisions for `duration` seconds. While locked, `getBestAction`
-   * returns the last action without re-evaluating.
-   */
-  lockDecision(duration: number): void {
-    this.lockedUntil = this.now() + duration * 1000;
-  }
-
-  /** Unlock immediately so the next `getBestAction` call re-evaluates. */
-  unlockDecision(): void {
-    this.lockedUntil = -Infinity;
-  }
-
-  /** Whether a decision lock is active. */
-  isLocked(): boolean {
-    return this.now() < this.lockedUntil;
-  }
-
-  /**
-   * Score all appraisals and return the winning action, or `null` when no
-   * appraisal produces a finite score. Ties are broken randomly.
+   * Pick the best action for `context` and record it in the history.
+   * Returns null (and ends the current decision) when nothing scores above 0.
    *
-   * @param context passed to every consideration
-   * @param dynamicAppraisals extra appraisals checked for this call only
+   * @param extraAppraisals appraisals considered for this call only, e.g. one-off events
    */
-  getBestAction(
+  decide(
     context: TContext,
-    dynamicAppraisals: readonly IAppraisal<TContext, TAction>[] = NO_APPRAISALS,
-  ): TAction | null {
-    if (this.isLocked()) return this.lastAction;
+    extraAppraisals: readonly IAppraisal<TContext, TAction>[] = NO_APPRAISALS,
+  ): Decision<TAction> | null {
+    const now = this.now();
+    const ordered = extraAppraisals.length ? sortByPriority([...this.appraisals, ...extraAppraisals]) : this.byPriority;
 
-    let bestScore = -Infinity;
-    let tied: IAppraisal<TContext, TAction>[] = [];
-    const staticCount = this.appraisals.length;
-    const total = staticCount + dynamicAppraisals.length;
+    let candidates: Candidate<TAction>[] = [];
+    let tier = -Infinity;
 
-    for (let i = 0; i < total; i++) {
-      const appraisal = i < staticCount ? this.appraisals[i] : dynamicAppraisals[i - staticCount];
-      const trace = this.logEnabled ? emptyResult(appraisal) : undefined;
-      const score = this.scoreAppraisal(appraisal, context, trace);
-      if (trace) this.logResult(trace);
+    for (const appraisal of ordered) {
+      const priority = appraisal.priority ?? 0;
+      // Lower tiers only matter when nothing in a higher tier scored above 0.
+      if (priority < tier && candidates.length > 0) break;
+      tier = priority;
 
-      // NaN and -Infinity never win.
-      if (score > bestScore) {
-        bestScore = score;
-        tied = [appraisal];
-      } else if (score === bestScore && tied.length > 0) {
-        tied.push(appraisal);
+      for (const target of appraisal.targets ? appraisal.targets(context) : NO_TARGET) {
+        const score = this.scoreCandidate(appraisal, context, target, now);
+        if (score > 0) candidates.push({ appraisalId: appraisal.id, action: appraisal.action, target, score, priority });
       }
     }
 
-    if (tied.length === 0) {
-      this.lastAction = null;
-      this.log("No action selected");
+    const previous = this.historyStore.current as Decision<TAction> | null;
+    if (candidates.length === 0) {
+      this.historyStore.endCurrent(now);
       return null;
     }
 
-    const winner = tied.length === 1 ? tied[0] : tied[Math.floor(this.random() * tied.length)];
-    if (tied.length > 1) this.log(`Tie between ${tied.length} appraisals, picked "${winner.id}"`);
-    this.log(`Selected "${winner.id}" (${winner.action.type}) with score ${bestScore}`);
-
-    this.lastAction = winner.action;
-    if (this.autoLockDuration > 0) this.lockDecision(this.autoLockDuration);
-    for (const hook of this.onEndHooks) hook(winner.action, context);
-
-    return winner.action;
+    const chosen = candidates.length === 1 ? candidates[0] : this.selection(candidates, this.random);
+    const decision: Decision<TAction> = { ...chosen };
+    this.historyStore.record(decision, now);
+    for (const listener of this.listeners) listener(decision, previous);
+    return decision;
   }
 
   /**
-   * Score every appraisal and return the full breakdown, in registration order
-   * (static, then dynamic). Ignores and does not change the decision lock.
+   * Score every appraisal/target pair without changing the history. Sorted by
+   * priority, then score (highest first). For debugging and visualisers.
    */
   evaluate(
     context: TContext,
-    dynamicAppraisals: readonly IAppraisal<TContext, TAction>[] = NO_APPRAISALS,
-  ): AppraisalResult<TAction>[] {
-    const results: AppraisalResult<TAction>[] = [];
-    for (const list of [this.appraisals, dynamicAppraisals]) {
-      for (const appraisal of list) {
-        const result = emptyResult(appraisal);
-        this.scoreAppraisal(appraisal, context, result);
+    extraAppraisals: readonly IAppraisal<TContext, TAction>[] = NO_APPRAISALS,
+  ): CandidateResult<TAction>[] {
+    const now = this.now();
+    const results: CandidateResult<TAction>[] = [];
+    for (const appraisal of [...this.appraisals, ...extraAppraisals]) {
+      for (const target of appraisal.targets ? appraisal.targets(context) : NO_TARGET) {
+        const result: CandidateResult<TAction> = {
+          appraisalId: appraisal.id, action: appraisal.action, target, priority: appraisal.priority ?? 0,
+          score: 0, combined: 0, weight: 0, inertia: 1, onCooldown: false, considerations: [],
+        };
+        this.scoreCandidate(appraisal, context, target, now, result);
         results.push(result);
       }
     }
-    return results;
+    return results.sort((a, b) => b.priority - a.priority || b.score - a.score);
   }
 
-  private scoreAppraisal(
+  /** Mark the current decision as finished (e.g. its animation completed). Starts its cooldown. */
+  endCurrent(): void {
+    this.historyStore.endCurrent(this.now());
+  }
+
+  /** Forget all history. */
+  reset(): void {
+    this.historyStore.clear();
+  }
+
+  /**
+   * Call `listener` after every decision, with the previous decision.
+   * Compare `appraisalId`/`target` to detect a change.
+   * @returns a function that removes the listener
+   */
+  onDecision(listener: DecisionListener<TAction>): () => void {
+    this.listeners.push(listener);
+    return () => {
+      this.listeners = this.listeners.filter((l) => l !== listener);
+    };
+  }
+
+  private scoreCandidate(
     appraisal: IAppraisal<TContext, TAction>,
     context: TContext,
-    trace?: AppraisalResult<TAction>,
+    target: unknown,
+    now: number,
+    trace?: CandidateResult<TAction>,
   ): number {
+    const history = this.historyStore;
+    const cooldown = appraisal.cooldown ?? 0;
+    const onCooldown = cooldown > 0 && !history.isCurrent(appraisal.id) && history.timeSince(appraisal.id) < cooldown;
+    if (onCooldown && !trace) return 0;
+
     const entries = appraisal.considerations;
-    const weight = appraisal.weight ?? this.defaultWeight;
     let combined = 1;
 
     if (entries.length > 0) {
+      const scoring = appraisal.scoring ?? this.defaultScoring;
       const scores = new Array<number>(entries.length);
+      const weights = new Array<number>(entries.length);
+      const input: EvaluationInput = { target, params: undefined, history, now };
+      let vetoed = false;
+
       for (let i = 0; i < entries.length; i++) {
-        const { consideration, params, weight: entryWeight } = entries[i];
-        const raw = consideration.evaluate(context, params);
-        const curved = consideration.curveFunction ? consideration.curveFunction(raw) : raw;
-        const w = entryWeight ?? consideration.weight ?? 1;
-        scores[i] = curved * w;
-        trace?.considerations.push({ name: consideration.name, raw, curved, weight: w, score: scores[i] });
+        const item = entries[i];
+        const isEntry = "consideration" in item;
+        const consideration = isEntry ? item.consideration : item;
+        const curve = (isEntry && item.curve) || consideration.curve;
+        const weight = (isEntry ? item.weight : undefined) ?? consideration.weight ?? 1;
+
+        input.params = isEntry ? item.params : undefined;
+        const raw = consideration.evaluate(context, input);
+        const score = clamp(curve ? curve(raw) : raw);
+        scores[i] = score;
+        weights[i] = weight;
+        trace?.considerations.push({ name: consideration.name, raw, score, weight });
+
+        // Skip the remaining considerations once the result is known to be 0.
+        if (score === 0 && weight > 0 && scoring.vetoOnZero && !trace) {
+          vetoed = true;
+          break;
+        }
       }
-      combined = (appraisal.scoringFunction ?? this.defaultScoringFunction)(scores);
+      combined = vetoed ? 0 : clamp(scoring(scores, weights));
     }
 
-    const score = combined * weight;
-    if (trace) {
-      trace.combined = combined;
-      trace.weight = weight;
-      trace.score = score;
-    }
+    const weight = appraisal.weight ?? 1;
+    const inertia = history.isCurrent(appraisal.id, target) ? 1 + (appraisal.inertia ?? this.inertia) : 1;
+    const score = onCooldown ? 0 : combined * weight * inertia;
+
+    if (trace) Object.assign(trace, { combined, weight, inertia, onCooldown, score });
     return score;
-  }
-
-  private log(message: string): void {
-    if (this.logEnabled) console.log("[Reasoner]", message);
-  }
-
-  private logResult(result: AppraisalResult<TAction>): void {
-    const lines = [`"${result.id}" (${result.action.type}): ${result.combined} × ${result.weight} = ${result.score}`];
-    for (const c of result.considerations) {
-      lines.push(`    ${c.name ?? "consideration"}: raw ${c.raw} → curved ${c.curved} × ${c.weight} = ${c.score}`);
-    }
-    console.log("[Reasoner]", lines.join("\n"));
   }
 }
 
-function emptyResult<TAction extends Action>(appraisal: IAppraisal<any, TAction>): AppraisalResult<TAction> {
-  return { id: appraisal.id, action: appraisal.action, considerations: [], combined: 0, weight: 0, score: 0 };
+function sortByPriority<T extends { priority?: number }>(appraisals: readonly T[]): T[] {
+  return [...appraisals].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
 }

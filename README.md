@@ -1,6 +1,8 @@
 # UtilitAI
 
-A small, typed utility AI library for TypeScript. Agents score every possible action against the current state and pick the one with the highest **utility**. It has no runtime dependencies and works in browsers, Node and game engines.
+Typed utility AI for TypeScript. Agents score their options against the current situation and pick the one with the highest **utility**. It works for game NPCs (real-time or turn-based), simulations, and any app that has to choose between competing actions.
+
+It has no runtime dependencies and runs in browsers, Node and game engines.
 
 ```bash
 npm install utilitai
@@ -9,111 +11,171 @@ npm install utilitai
 ## Quick start
 
 ```ts
-import { Reasoner, curves, scoring } from "utilitai";
+import { Reasoner, IAppraisal, curves } from "utilitai";
 
-interface Npc { hunger: number; energy: number; distanceToFood: number }
+interface World {
+  hunger: number;                         // 0–100
+  foods: { name: string; distance: number }[];
+  danger: boolean;
+}
 
-const reasoner = new Reasoner<Npc>([
+const appraisals: IAppraisal<World>[] = [
   {
     id: "eat",
     action: { type: "Eat" },
+    targets: (world) => world.foods,      // scored once per food; the best one wins
     considerations: [
-      { consideration: { name: "hunger", evaluate: (npc) => npc.hunger / 100, curveFunction: curves.quadratic } },
-      { consideration: { name: "food nearby", evaluate: (npc) => 1 - npc.distanceToFood / 50 } },
+      { name: "hunger", evaluate: (w) => w.hunger / 100, curve: curves.logistic(10, 0.4) },
+      { name: "nearby", evaluate: (_, { target }) => 1 - target.distance / 100 },
     ],
-    scoringFunction: scoring.product, // either consideration at 0 vetoes eating
   },
   {
-    id: "rest",
-    action: { type: "Rest" },
-    considerations: [{ consideration: { evaluate: (npc) => 1 - npc.energy / 100 } }],
+    id: "flee",
+    action: { type: "Flee" },
+    priority: 10,                         // beats every lower tier whenever it scores above 0
+    considerations: [{ evaluate: (w) => (w.danger ? 1 : 0) }],
   },
-  // No considerations: a constant fallback score of 1 × weight
-  { id: "idle", action: { type: "Idle" }, considerations: [], weight: 0.1 },
-]);
+  { id: "idle", action: { type: "Idle" }, priority: -1, considerations: [] }, // fallback
+];
 
-const action = reasoner.getBestAction({ hunger: 80, energy: 60, distanceToFood: 10 });
-// → { type: "Eat" }
+const reasoner = new Reasoner(appraisals, { inertia: 0.2 });
+
+const decision = reasoner.decide({ hunger: 70, foods: [{ name: "apple", distance: 10 }], danger: false });
+// → { appraisalId: "eat", action: { type: "Eat" }, target: { name: "apple", distance: 10 }, score: 0.92, priority: 0 }
 ```
+
+## How a decision is made
+
+```
+for each priority tier, highest first:
+  for each appraisal in the tier, and each of its targets:
+    each consideration: evaluate → curve → clamp to 0–1
+    combined = scoring(scores, weights)      // 0–1; a 0 vetoes by default
+    score    = combined × weight × (1 + inertia if it's the current decision)
+    (0 while on cooldown)
+  if anything in this tier scored above 0: pick one with `selection` and stop
+nothing scored → null
+```
+
+- **Scores stay in 0–1.** Consideration results are clamped (NaN becomes 0). Consideration `weight` is *importance* inside the scoring function, never a multiplier that pushes scores above 1. Appraisal `weight` scales the whole appraisal.
+- **The Reasoner keeps a history,** so use one Reasoner per agent. Appraisals and considerations can be shared between agents.
+- **The library only decides.** Your code performs the action and calls `reasoner.endCurrent()` when it's done.
 
 ## Concepts
 
-| Term | What it is |
+| | |
 |---|---|
-| **Action** | `{ type, parameters? }`: what the agent decided. The library never runs it. |
-| **Consideration** | Scores one aspect of the context, normally from 0 to 1. It can have a `curveFunction`, a `weight` and a `name`. |
-| **Appraisal** | An action plus the considerations that score it, a `scoringFunction` that combines them, and a `weight`. |
-| **Reasoner** | Scores every appraisal and returns the action with the highest score. |
-| **Context** | Whatever state you pass in. Any object type works. |
+| **Consideration** | `evaluate(context, { target, params, history, now })` returns a number. Optional `curve`, `weight` (importance) and `name`. |
+| **Appraisal** | An `action` with its `considerations`, plus optional `targets`, `scoring`, `weight`, `priority`, `cooldown` and `inertia`. |
+| **Decision** | `{ appraisalId, action, target, score, priority }` |
+| **History** | `reasoner.history`, which considerations also receive: `current`, `get(id, target?)`, `timeSince(id, target?)`, `isCurrent(id, target?)` |
 
-How a score is calculated:
+A consideration can be used as it is, or wrapped as `{ consideration, params, weight, curve }` to change its settings for one appraisal. `consider(c, params)` does the same with type-checked params.
 
-```
-for each appraisal:
-  for each consideration:
-    score = curveFunction(evaluate(context, params)) × weight
-  combined = scoringFunction(scores)     // 1 if there are no considerations
-  total    = combined × appraisal.weight
-pick the highest total (ties broken randomly; NaN never wins)
-```
+### Targets
 
-A consideration's weight can be overridden for a single appraisal with `{ consideration, weight }`. To pass typed `params`, use `consider(consideration, params, weight?)`.
+`targets: (context) => Iterable<T>` scores the appraisal once per target (which enemy to attack, which food to eat). Considerations read the candidate as `input.target`. An empty list means the appraisal can't be chosen.
+
+### Priority and selection
+
+Appraisals with a higher `priority` always win while any of them scores above 0. Use it for emergencies and fallbacks; this is the "dual utility" approach. Within the winning tier, the `selection` option picks the winner:
+
+- `selection.best` (default): the highest score, with exact ties broken randomly.
+- `selection.weightedRandom({ threshold?, top? })`: a random pick, weighted by score, for more varied behaviour. `threshold: 0.8` keeps only options within 80% of the best.
+
+### Inertia, cooldowns and history
+
+- **`inertia`** (Reasoner option or per appraisal) gives a score bonus to the current decision, so agents don't flip between close options. It doesn't apply across priority tiers.
+- **`cooldown`** blocks an appraisal for that long after it stops being current.
+- **Considerations can read `history`** for novelty, boredom or hysteresis. See [examples/villager/sim.ts](examples/villager/sim.ts).
+
+All times use the units of the `now` option. The default is `Date.now` (milliseconds). For turn-based games and simulations, pass a tick or turn counter, e.g. `now: () => world.turn`.
 
 ## Curves
 
-`curves.*` returns functions that clamp their input to 0–1 and return a value from 0 to 1:
+`curves.*`: each one clamps its input to 0–1 and returns a value from 0 to 1.
 
 | Curve | Shape |
 |---|---|
 | `linear(slope?, intercept?)` | Straight line |
 | `power(exponent)`, `quadratic` | Stays low, then rises sharply (urgency) |
-| `logistic(steepness?, midpoint?)` | S-curve |
+| `logistic(steepness?, midpoint?)` | S-curve: small values ignored, large ones urgent |
 | `step(threshold?)` | 0 below the threshold, 1 at or above it |
 | `inverse(curve?)` | `1 − curve(x)` |
-| `clamp(value, min?, max?)` | Helper for your own curves |
 
-## Scoring functions
+## Scoring
 
-`scoring.*` functions combine consideration scores. The default is `average`.
+`scoring.*` combines consideration scores into one 0–1 score, using weights as importance.
 
 | Function | Behaviour |
 |---|---|
-| `average` | Mean. A low score pulls the result down but can't veto. |
-| `product` | Any 0 vetoes. Appraisals with more considerations score lower. |
-| `compensatedProduct` | Like `product`, but corrects for the number of considerations. |
-| `min` / `max` / `sum` | Weakest link / strongest reason / total |
+| `compensatedProduct` (default) | Any 0 vetoes; appraisals with many considerations aren't penalised for having more |
+| `product` | `∏ score^weight`; any 0 vetoes |
+| `average` | Weighted mean; can't veto |
+| `min` / `max` | Weakest link / strongest reason |
+
+With a vetoing scoring function, evaluation stops at the first consideration that scores 0. Put cheap, often-zero considerations first.
+
+## Data-driven behaviour
+
+Register considerations, target providers and any custom curves or scoring functions in code, then define appraisals as JSON so they can be tuned without rebuilding:
+
+```ts
+import { loadAppraisals, Reasoner } from "utilitai";
+
+const appraisals = loadAppraisals<World>(JSON.parse(json), {
+  considerations: { hunger, proximity },
+  targets: { foods: (w) => w.foods },
+});
+const reasoner = new Reasoner(appraisals);
+```
+
+```json
+[{
+  "id": "eat",
+  "action": { "type": "Eat" },
+  "targets": "foods",
+  "inertia": 0.1,
+  "considerations": [
+    { "use": "hunger", "curve": { "type": "logistic", "steepness": 10, "midpoint": 0.4 } },
+    { "use": "proximity", "params": { "maxDistance": 100 }, "weight": 0.5 }
+  ]
+}]
+```
+
+Curves can be given as a name (`"quadratic"`, `"inverse"` or one you registered) or as an object `{ "type": "linear" | "power" | "logistic" | "step", …, "invert": true }`. Unknown names and invalid numbers throw an error that names the appraisal and field.
 
 ## Reasoner API
 
 ```ts
 new Reasoner<TContext, TAction extends Action = Action>(appraisals?, {
-  defaultScoringFunction?: ScoringFunction, // default: scoring.average
-  defaultWeight?: number,                   // default: 1
-  autoLockDuration?: number,                // seconds to keep each new decision; default: 0 (off)
-  random?: () => number,                    // tie-breaking; default: Math.random
-  now?: () => number,                       // milliseconds, for locks; default: Date.now
+  defaultScoring?: ScoringFunction,  // default: scoring.compensatedProduct
+  selection?: SelectionFunction,     // default: selection.best
+  inertia?: number,                  // default: 0
+  now?: () => number,                // default: Date.now
+  random?: () => number,             // default: Math.random
 })
 ```
 
 | Method | |
 |---|---|
-| `getBestAction(context, dynamicAppraisals?)` | The winning action, or `null`. `dynamicAppraisals` apply to this call only. |
-| `evaluate(context, dynamicAppraisals?)` | Full score breakdown for every appraisal, for debugging and visualisers. Does not touch the lock. |
-| `addAppraisal` / `removeAppraisalById` / `removeAppraisalsByActionType` / `getAppraisals` | Manage the static appraisals. |
-| `lockDecision(seconds)` / `unlockDecision()` / `isLocked()` | While locked, `getBestAction` returns the previous action without re-evaluating. |
-| `addOnEndHook((action, context) => …)` | Runs after each evaluated decision. Returns a function that removes the hook. |
-| `enableLogging(enable?)` | Logs each evaluation to the console. When logging is off, no log output is built. |
+| `decide(context, extraAppraisals?)` | Picks a `Decision` and records it, or returns `null`. `extraAppraisals` apply to this call only. |
+| `evaluate(context, extraAppraisals?)` | A score breakdown for every appraisal/target pair, for debugging. Doesn't change the history. |
+| `endCurrent()` | Marks the current decision as finished; its cooldown starts. |
+| `history` | Read-only decision history. |
+| `reset()` | Clears the history. |
+| `onDecision((decision, previous) => …)` | Runs after each decision. Returns a function that removes the listener. |
+| `addAppraisal` / `removeAppraisal(id)` / `removeAppraisalsByActionType` / `getAppraisals` | Manage appraisals. Ids must be unique. |
 
-Use `autoLockDuration` to stop an agent switching back and forth between actions with similar scores. For paused, fixed-step or turn-based games, pass your own clock as `now`.
+To debug, `console.table(reasoner.evaluate(context))` shows every candidate's score, the combined score, the inertia bonus and whether it's on cooldown.
 
-## Examples
+## Example
 
 ```bash
-npm run example:rpg          # console simulation of an NPC managing hunger, thirst and energy
-npm run example:interactive  # browser visualiser showing each score breakdown
+npm run example
 ```
 
-Used in [Baby Simulator](https://github.com/WestonVincze/baby-simulator) ([live demo](https://baby-simulator.vercel.app/)).
+[examples/villager](examples/villager) is a turn-based villager that balances hunger, thirst and fatigue, explores when content and flees a wolf. It uses targets, priority tiers, inertia, a cooldown and history-based novelty. [sim.test.ts](examples/villager/sim.test.ts) checks that it behaves sensibly across several random seeds.
 
 ## Further reading
 
@@ -127,7 +189,7 @@ Used in [Baby Simulator](https://github.com/WestonVincze/baby-simulator) ([live 
 ```bash
 npm test            # vitest (watch mode)
 npm run typecheck
-npm run build       # emits ESM + type declarations to dist/
+npm run build       # ESM + type declarations in dist/
 ```
 
 ## License
