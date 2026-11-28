@@ -15,5 +15,5 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src", "examples"]
+  "include": ["src", "examples", "playground", "vite.config.ts", "vitest.config.ts"]
 }

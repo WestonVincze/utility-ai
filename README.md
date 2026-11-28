@@ -1,8 +1,12 @@
 # UtilitAI
 
+[![CI](https://github.com/WestonVincze/utility-ai/actions/workflows/ci.yml/badge.svg)](https://github.com/WestonVincze/utility-ai/actions/workflows/ci.yml)
+
 Typed utility AI for TypeScript. Agents score their options against the current situation and pick the one with the highest **utility**. It works for game NPCs (real-time or turn-based), simulations, and any app that has to choose between competing actions.
 
 It has no runtime dependencies and runs in browsers, Node and game engines.
+
+**[Try the interactive playground →](https://westonvincze.github.io/utility-ai/)**
 
 ```bash
 npm install utilitai
@@ -168,6 +172,15 @@ new Reasoner<TContext, TAction extends Action = Action>(appraisals?, {
 | `addAppraisal` / `removeAppraisal(id)` / `removeAppraisalsByActionType` / `getAppraisals` | Manage appraisals. Ids must be unique. |
 
 To debug, `console.table(reasoner.evaluate(context))` shows every candidate's score, the combined score, the inertia bonus and whether it's on cooldown.
+
+## Interactive playground
+
+```bash
+npm run playground        # dev server
+npm run playground:build  # static site in playground-dist/
+```
+
+Seven short lessons that run the real library in the browser: why utility beats if/else, response curves, targets, priority tiers and selection, inertia and cooldowns, a data-driven ticket router (behaviour edited live as JSON), and the villager below. Each lesson shows the actual source that powers it. The playground lives in [playground/](playground), isn't part of the published package, and is deployed to [GitHub Pages](https://westonvincze.github.io/utility-ai/) on every push to `main`.
 
 ## Example
 

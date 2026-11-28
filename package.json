@@ -49,7 +49,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest",
     "prepublishOnly": "npm run typecheck && vitest run && npm run build",
-    "example": "tsx examples/villager/run.ts"
+    "example": "tsx examples/villager/run.ts",
+    "playground": "vite",
+    "playground:build": "vite build"
   },
   "devDependencies": {
     "eslint": "^9.9.1",
@@ -57,6 +59,7 @@
     "prettier-eslint": "^16.3.0",
     "tsx": "^4.23.15",
     "typescript": "^5.2.2",
+    "vite": "^5.3.5",
     "vitest": "^3.1.4"
   },
   "directories": {

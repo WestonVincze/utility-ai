@@ -37,7 +37,7 @@ export interface World {
 export type ActionType = "Eat" | "Drink" | "Sleep" | "Explore" | "Flee" | "Idle";
 
 const SPEED = 5;
-const WOLF_RANGE = 40;
+export const WOLF_RANGE = 40;
 const MAX_STOCK = 3;
 
 export function createWorld(): World {
@@ -58,7 +58,7 @@ export function createWorld(): World {
   };
 }
 
-const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+export const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 const placesOfKind = (world: World, kind: Place["kind"]) => world.places.filter((p) => p.kind === kind);
 
 // ─── Considerations ─────────────────────────────────────────────────────────
@@ -148,8 +148,10 @@ const appraisals: IAppraisal<World, { type: ActionType }, Place>[] = [
   { id: "idle", action: { type: "Idle" }, priority: -1, considerations: [] },
 ];
 
-export function createVillagerReasoner(world: World, random: () => number): Reasoner<World, { type: ActionType }> {
-  return new Reasoner(appraisals, { inertia: 0.2, now: () => world.tick, random });
+export type VillagerReasoner = Reasoner<World, { type: ActionType }>;
+
+export function createVillagerReasoner(world: World, random: () => number, inertia = 0.2): VillagerReasoner {
+  return new Reasoner(appraisals, { inertia, now: () => world.tick, random });
 }
 
 // ─── Simulation ─────────────────────────────────────────────────────────────
@@ -178,37 +180,42 @@ export function runSimulation(ticks = 120, seed = 1): TickLog[] {
   const world = createWorld();
   const reasoner = createVillagerReasoner(world, seededRandom(seed));
   const log: TickLog[] = [];
-  const v = world.villager;
-
-  for (world.tick = 0; world.tick < ticks; world.tick++) {
+  while (world.tick < ticks) {
     // A wolf prowls near the Berry Bush for a while.
     world.wolf = world.tick >= 60 && world.tick < 70 ? { x: 15, y: 30 } : null;
-
-    const decision = reasoner.decide(world);
-    const action = decision?.action.type ?? "Idle";
-    const target = decision?.target as Place | undefined;
-
-    if (target && distance(v.position, target.position) > 0) {
-      moveToward(v.position, target.position);
-    } else if (act(world, action, target)) {
-      reasoner.endCurrent();
-    }
-    if (action === "Flee" && world.wolf) moveAway(v.position, world.wolf);
-
-    // Needs grow every tick; walking is tiring.
-    v.hunger = Math.min(100, v.hunger + 1);
-    v.thirst = Math.min(100, v.thirst + 1.5);
-    v.fatigue = Math.min(100, v.fatigue + (action === "Sleep" ? 0 : 0.8));
-
-    // Food regrows slowly.
-    if (world.tick % 15 === 0) for (const p of placesOfKind(world, "food")) p.stock = Math.min(MAX_STOCK, (p.stock ?? 0) + 1);
-
-    log.push({
-      tick: world.tick, action, target: target?.name, wolf: world.wolf !== null,
-      hunger: Math.round(v.hunger), thirst: Math.round(v.thirst), fatigue: Math.round(v.fatigue),
-    });
+    log.push(step(world, reasoner));
   }
   return log;
+}
+
+/** Advance the world by one tick: decide, act, update needs. */
+export function step(world: World, reasoner: VillagerReasoner): TickLog {
+  const v = world.villager;
+  const decision = reasoner.decide(world);
+  const action = decision?.action.type ?? "Idle";
+  const target = decision?.target as Place | undefined;
+
+  if (target && distance(v.position, target.position) > 0) {
+    moveToward(v.position, target.position);
+  } else if (act(world, action, target)) {
+    reasoner.endCurrent();
+  }
+  if (action === "Flee" && world.wolf) moveAway(v.position, world.wolf);
+
+  // Needs grow every tick; walking is tiring.
+  v.hunger = Math.min(100, v.hunger + 1);
+  v.thirst = Math.min(100, v.thirst + 1.5);
+  v.fatigue = Math.min(100, v.fatigue + (action === "Sleep" ? 0 : 0.8));
+
+  // Food regrows slowly.
+  if (world.tick % 15 === 0) for (const p of placesOfKind(world, "food")) p.stock = Math.min(MAX_STOCK, (p.stock ?? 0) + 1);
+
+  const entry: TickLog = {
+    tick: world.tick, action, target: target?.name, wolf: world.wolf !== null,
+    hunger: Math.round(v.hunger), thirst: Math.round(v.thirst), fatigue: Math.round(v.fatigue),
+  };
+  world.tick++;
+  return entry;
 }
 
 /** Perform an action at its target. Returns true when the action is finished. */
