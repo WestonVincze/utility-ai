@@ -205,6 +205,16 @@ npm run typecheck
 npm run build       # ESM + type declarations in dist/
 ```
 
+### Releasing
+
+1. Move the `Unreleased` notes in [CHANGELOG.md](CHANGELOG.md) under a new version heading and set the same `version` in `package.json`.
+2. Commit, then tag and push: `git tag v0.1.0 && git push origin v0.1.0`.
+3. The [Release workflow](.github/workflows/release.yml) checks that the tag, `package.json` and changelog agree, runs the type-check, tests and build, publishes to npm with provenance, and creates a GitHub release from the changelog section.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## License
 
 MIT

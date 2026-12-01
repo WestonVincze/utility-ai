@@ -25,7 +25,7 @@
   "bugs": {
     "url": "https://github.com/WestonVincze/utility-ai/issues"
   },
-  "homepage": "https://github.com/WestonVincze/utility-ai#readme",
+  "homepage": "https://westonvincze.github.io/utility-ai/",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -38,7 +38,8 @@
   "files": [
     "dist",
     "src",
-    "!src/**/*.test.ts"
+    "!src/**/*.test.ts",
+    "CHANGELOG.md"
   ],
   "sideEffects": false,
   "engines": {
@@ -62,7 +63,7 @@
     "vite": "^5.3.5",
     "vitest": "^3.1.4"
   },
-  "directories": {
-    "doc": "docs"
+  "publishConfig": {
+    "access": "public"
   }
 }
