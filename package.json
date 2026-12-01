@@ -1,6 +1,6 @@
 {
   "name": "utilitai",
-  "version": "0.0.4",
+  "version": "0.1.0",
   "description": "Typed utility AI for games, simulations and apps: targets, priorities, history and data-driven behaviour",
   "keywords": [
     "utility",
